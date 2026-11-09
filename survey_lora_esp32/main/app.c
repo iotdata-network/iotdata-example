@@ -237,7 +237,8 @@ static void app_content_begin(const uint32_t now_ms) {
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static iotdata_node_control_result_t app_node_control(__attribute__((unused)) const uint16_t station, const uint8_t subject, const uint8_t action, const uint8_t *const val, const uint8_t vlen, const char **const reason) {
+static iotdata_node_control_result_t app_node_control(__attribute__((unused)) const uint16_t station, const uint8_t subject, const uint8_t action, const uint8_t *const val, const uint8_t vlen, const uint32_t now_ms,
+                                                      const char **const reason) {
     switch (subject) {
     /* The recorder's own API answers the narrower "was it mine?", and has no refusal to express;
        content's answers all three, so a store that is not mounted or an update switched off comes
@@ -245,7 +246,7 @@ static iotdata_node_control_result_t app_node_control(__attribute__((unused)) co
     case IOTDATA_NODE_TLV_DIAGNOSTICS:
         return iotdata_node_control_result_of(iotdata_node_diagnostics_control(subject, action, val, vlen));
     case IOTDATA_NODE_TLV_CONTENT:
-        return iotdata_node_content_control(subject, action, val, vlen, reason);
+        return iotdata_node_content_control(subject, action, val, vlen, now_ms, reason);
     default:
         return IOTDATA_NODE_CONTROL_RESULT_UNKNOWN; /* not ours: the node layer counts it unknown */
     }
@@ -360,7 +361,7 @@ static bool _app_exec_position(iotdata_mesh_diag_position_t *const p) {
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static void app_exec_receive(void) {
+static void app_exec_receive(const uint32_t now_ms) {
     for (;;) {
         static uint8_t buf[IOTDATA_MAX_PACKET_SIZE]; // XXX
         int len = 0, rssi_dbm = LORA_RSSI_NONE;
@@ -368,7 +369,7 @@ static void app_exec_receive(void) {
             return;
         // a downstream command for us: the node layer decides whether it is, and answers it
         bool reboot = false;
-        if (iotdata_node_on_frame(&app_state.operating->node, buf, (size_t)len, &reboot))
+        if (iotdata_node_on_frame(&app_state.operating->node, buf, (size_t)len, now_ms, &reboot))
             ESP_LOGI(__tag_app, "node: acted on a downstream command");
         if (reboot) {
             ESP_LOGW(__tag_app, "node: REBOOT commanded -- restarting");
@@ -484,7 +485,7 @@ bool app_exec(void) {
         const uint32_t now_ms = hw_time_ms();
         iotdata_node_diagnostics_tick(now_ms); /* clock + canary */
         (void)iotdata_node_content_tick(&_state_content, now_ms);
-        app_exec_receive();
+        app_exec_receive(now_ms);
         app_exec_startup(now_ms);
         (void)esp_task_wdt_reset();
         app_exec_refresh_gnss();
