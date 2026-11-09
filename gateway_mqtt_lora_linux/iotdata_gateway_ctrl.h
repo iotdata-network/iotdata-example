@@ -14,7 +14,7 @@
    own DOWN frame, so a queue shorter than the target limit could never stage a full request. */
 #define CTRL_QUEUE_MAX          IOTDATA_NODE_CONTROL_TARGETS_MAX
 /* The largest CONTROL payload one command builds: `reports` is the widest, a flag per report type. */
-#define CTRL_PAYLOAD_MAX        32
+#define CTRL_PAYLOAD_MAX        IOTDATA_NODE_CONTROL_BUILD_MAX /* the vocabulary's own bound: a flat 32 was one character of manifest name short */
 /* A config write is bigger: several [id|type][value] records, bounded by what one frame can carry. */
 #define CTRL_PAYLOAD_CONFIG_MAX IOTDATA_TLV_VALUE_MAX
 #define CTRL_QUEUE_TTL_MS       30000 /* a command nobody could send in 30s is stale, not queued */
@@ -485,7 +485,7 @@ static void ctrl_content_say(const char *const line) {
 
 static iotdata_node_control_result_t ctrl_action_content(const uint8_t action, const uint8_t *const val, const uint8_t vlen, const char **const reason) {
     const iotdata_node_content_emit_fn was = iotdata_node_content_emit_set(ctrl_content_say);
-    const iotdata_node_control_result_t r = iotdata_node_content_control(IOTDATA_NODE_TLV_CONTENT, action, val, vlen, reason);
+    const iotdata_node_control_result_t r = iotdata_node_content_control(IOTDATA_NODE_TLV_CONTENT, action, val, vlen, hw_time_ms(), reason);
     (void)iotdata_node_content_emit_set(was);
     return r;
 }

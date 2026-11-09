@@ -14,6 +14,11 @@ typedef bool (*node_tx_handler_t)(const uint8_t *packet, const int length);
    the three in iotdata_node_control.h: UNKNOWN counts the key as unknown, REFUSED means it is ours
    and we declined on the condition named in `*reason`. See WHAT HAPPENED TO IT there. */
 typedef iotdata_node_control_result_t (*node_control_handler_t)(uint8_t subject, uint8_t action, const uint8_t *args, uint8_t arglen, const char **reason);
+/* A CONTENT TLV that arrived for us. A CALLBACK AND NOT A CALL, because the offers table lives one
+   tier ABOVE this header -- iotdata_gateway_node_content.h depends on this and not the other way
+   round -- and the include order IS the dependency DAG. Members point down; an upward edge is a
+   callback. See THE HEADER TIERS in iotdata_gateway.c. */
+typedef void (*node_content_handler_t)(const uint8_t *val, uint8_t vlen, uint32_t now_ms);
 
 /* Filled on demand: how this station sees the mesh it is part of. */
 typedef void (*node_status_mesh_handler_t)(iotdata_node_status_mesh_t *out);
@@ -42,6 +47,10 @@ typedef struct {
     /* how we answer */
     node_tx_handler_t tx; /* radio */
     node_control_handler_t control;
+    node_content_handler_t content; /* NULL on a build with no offers table: the TLV is then counted unknown */
+    /* WHAT WE HAVE ALREADY ACTED ON, including our own originations -- which is what lets a
+       gateway act on a BROADCAST at all. See iotdata_node_down.h. */
+    iotdata_node_down_acted_t acted;
     node_status_mesh_handler_t status_mesh;
     node_table_count_handler_t table_count;
     node_table_row_handler_t table_row;
@@ -165,7 +174,7 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
             return -1;
     }
     if (st->table_count && st->table_row) {
-        for (; ti < IOTDATA_NODE_STATUS_TABLE_COUNT && !more; ti++, ri = 0) {
+        while (ti < IOTDATA_NODE_STATUS_TABLE_COUNT && !more) {
             const iotdata_node_status_table_t *const t = &iotdata_node_status_tables[ti];
             if ((scope & t->scope) != 0) {
                 const uint8_t count = st->table_count(t->entry), width = t->width;
@@ -181,12 +190,23 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
                     }
                 }
             }
+            /* ADVANCED ONLY WHEN A TABLE FINISHED, which is why this is not the loop's own
+               increment any more: an increment runs when the inner loop BREAKS as well as when it
+               completes, so a page that stopped mid-table had `ri` reset to 0 under it and the
+               cursor said "this table, first row" every single time. The report then re-sent its
+               first page for as long as the caller kept asking. Nothing caught it because every
+               table in this tree happens to fit one frame -- the content table, which spans a
+               store AND a set of offers, is the first that does not. */
+            if (!more) {
+                ti++;
+                ri = 0;
+            }
         }
     }
     if (partial) {
         partial->chunk = packed;
         partial->more = more;
-        partial->cursor = more ? (uint32_t)(((uint32_t)(ti - 1u) << 16) | ri) : 0u;
+        partial->cursor = more ? (uint32_t)(((uint32_t)ti << 16) | ri) : 0u; /* ti is still the table that did not finish */
     }
     return kv.overflow ? -1 : (int)kv.len;
 }
@@ -299,7 +319,12 @@ static void node_json_table_row(cJSON *const arr, const uint8_t entry, const uin
         return;
     cJSON *const o = cJSON_CreateObject();
     if (o) {
-        cJSON_AddNumberToObject(o, "station", (double)iotdata_node_entry_get_u16(val, 0));
+        /* NOT EVERY ROW BEGINS WITH A STATION. Three of the four do, so this was hoisted out of the
+           switch -- and then the content row arrived, whose first three bytes are a u24 content id.
+           It published `station: 16`, which is 0x001003's first two bytes read as a station: a
+           field that looks like an answer and is an artefact of the layout. */
+        if (entry != IOTDATA_NODE_STATUS_CONTENT_ENTRY)
+            cJSON_AddNumberToObject(o, "station", (double)iotdata_node_entry_get_u16(val, 0));
         switch (entry) {
         case IOTDATA_NODE_STATUS_STATIONS_ENTRY:
             cJSON_AddStringToObject(o, "kind", node_json_table_kind(val[2]));
@@ -621,6 +646,18 @@ static bool node_send_down(node_state_t *st, const uint8_t *kvbuf, const size_t 
         ok = iotdata_encode_begin(&st->_iotdata_enc, buf, buffer_room(st->pool, h), 0, target, IOTDATA_SEQUENCE_DOWN) == IOTDATA_OK && iotdata_encode_tlv(&st->_iotdata_enc, tlv, kvbuf, (uint8_t)kvlen) == IOTDATA_OK &&
              iotdata_encode_end(&st->_iotdata_enc, &len) == IOTDATA_OK;
         if (ok) {
+            /* WHAT WAS PUT IN THE BUFFER, RECORDED ON IT -- the convention every other filler in
+               this tree follows, and the line whose absence lost every held down frame this gateway
+               originated: the hold table keeps a handle and reads the length back out of the pool.
+               iotdata_node_down_offer() now sets it too, from the argument below, so the two cannot
+               disagree again; this stays because a filled buffer should say how full it is. */
+            buffer_set_len(st->pool, h, (uint16_t)len);
+            /* DISOWNED AS IT GOES OUT. Our own broadcast comes back off every relay that hears it,
+               and acting on it would double-count and double-report everything we send to the
+               fleet. Recording it here makes the echo a repeat BY CONSTRUCTION, which is what
+               replaced "a gateway does not act on broadcasts" with the same model every other
+               node uses. */
+            (void)iotdata_node_down_acted(&st->acted, buf, len, hw_time_ms());
             const iotdata_node_down_ev_t ev = iotdata_node_down_offer(&st->down, target, buf, len, h, 0u /* the gateway does not model its own air rate: 0 means "assume it fits" */, hw_time_ms());
             PRINTF_INFO("node: down -> %03" PRIX16 " (%zu bytes, %s, %s)\n", target, len, iotdata_node_down_ev_name(ev), iotdata_node_tlv_name(tlv) ? iotdata_node_tlv_name(tlv) : "?");
             ok = st->tx(buf, (int)len);
@@ -675,13 +712,20 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
              * field means. An exact match cannot be our own echo, because a gateway never sends a
              * DOWN frame to itself (node_on_mqtt executes those locally instead of airing them).
              *
-             * A BROADCAST down is deliberately not executed here. It is addressed to us in the
-             * sense that broadcast is addressed to everyone, but we cannot tell another gateway's
-             * broadcast from the echo of our own coming back off a relay -- and acting on our own
-             * echo would double-count and double-report every broadcast we send. Idempotence makes
-             * that harmless rather than correct, so it waits for a way to tell them apart.
+             * A BROADCAST DOWN IS ACTED ON TOO, and that is the same rule every other node uses.
+             * It used to be refused here for a reason that was real and is now solved: we could not
+             * tell another node's broadcast from the echo of our own coming back off a relay, and
+             * acting on our own echo would double-count and double-report everything we send to the
+             * fleet. iotdata_node_down_acted() is the way to tell them apart -- we record every
+             * frame we originate as it goes out, so the echo is a repeat by construction, and a copy
+             * arriving a second time by another path is a repeat for the same reason.
+             *
+             * WHICH MATTERS BECAUSE A FLEET HAS MORE THAN ONE OF US. With two or three gateways and
+             * a relay between them, an offer or a command that is addressed to everybody is
+             * addressed to US as well, and a gateway that quietly skipped those was the one node
+             * that could not be told anything the fleet was told. One model, flat, everywhere.
              */
-            if (station == iotdata_node_station(st->inode))
+            if (node_addressed_to_us(st, station) && !iotdata_node_down_acted(&st->acted, buf, len, hw_time_ms()))
                 for (uint8_t i = 0; i < st->_iotdata_dec.tlv_count; i++) {
                     const iotdata_decoder_tlv_t *const t = &st->_iotdata_dec.tlv[i];
                     if (t->format == IOTDATA_TLV_FMT_RAW && t->type == IOTDATA_NODE_TLV_CONTROL) {
@@ -690,6 +734,18 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
                         header carries nobody's return address */
                         PRINTF_INFO("node: CONTROL over the air, addressed to us (%u byte(s))\n", (unsigned)t->length);
                         node_process_control(st, t->raw, t->length);
+                        ok = true;
+                    } else if (t->format == IOTDATA_TLV_FMT_RAW && t->type == IOTDATA_NODE_TLV_CONTENT && st->content != NULL) {
+                        /* AN OFFER FROM SOMEBODY ELSE -- a second gateway, or a relay advertising
+                           content of its own. A gateway is a node like any other here and may well
+                           want what is being offered. Only the unicast case reaches this, for the
+                           same reason CONTROL does: we cannot tell another node's BROADCAST from
+                           the echo of our own coming back off a relay. For an OFFER that would be
+                           harmless, since the offers table refuses to re-state one of ours and an
+                           echo is exactly that -- so admitting broadcast here is a small change,
+                           waiting only on counting an echo as an echo rather than as a refusal. */
+                        st->stat_rx++;
+                        st->content(t->raw, t->length, hw_time_ms());
                         ok = true;
                     } else if (t->format == IOTDATA_TLV_FMT_RAW && t->type == IOTDATA_NODE_TLV_SETTINGS) {
                         /* A SETTINGS TLV arriving IS the write: a write is not a verb, so nothing
@@ -786,6 +842,13 @@ static void node_tick(node_state_t *const st, const uint32_t now_ms) {
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
+
+/* Where a CONTENT TLV goes. Separate from node_begin() because the offers table is set up after
+   it, for the reason gateway_content_attach() gives. */
+__attribute__((unused)) static void node_content_attach(node_state_t *const st, const node_content_handler_t fn) {
+    if (st)
+        st->content = fn;
+}
 
 static void node_settings_attach(node_state_t *st, iotdata_node_settings_t *settings, iotdata_node_state_t *state) {
     if (st) {

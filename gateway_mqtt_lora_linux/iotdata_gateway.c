@@ -492,7 +492,7 @@ int main(int argc, char *argv[]) {
 
     BUFFER_POOL_INIT(s_pool, BUFFER_SLOTS_TOTAL, BUFFER_LENGTH_TOTAL, BUFFER_LENGTH_PREFIX);
     gateway_blackbox_begin();
-    gateway_content_begin(hw_time_ms());
+    gateway_content_begin(hw_time_ms(), iotdata_node_settings_station(&gateway_settings));
     gateway_state_begin(&state->store_state, &(const store_conf_t){ .directory = iotdata_node_config_string(STATE) });
     iotdata_node_init(&state->inode, iotdata_node_settings_station(&gateway_settings), &state->store_state.node, STATE_NODE_TAG);
     iotdata_node_settings_console_attach(&gateway_settings, &state->store_state.node);
@@ -526,6 +526,7 @@ int main(int argc, char *argv[]) {
                     CTRL_FROM_IOTDATA_KEYS_COUNT, iotdata_node_config_string(MQTT_TOPIC_PREFIX)))
         goto end_mqtt;
     node_settings_attach(&state->node_state, &gateway_settings, &state->store_state.node);
+    gateway_content_attach(&state->node_state); /* the offers table can originate now that the node exists */
     mesh_begin(&state->mesh_state, &state->inode, &s_pool, lora_packet_write, ddup_insert_handler, (void *)&state->process_state);
     state->mesh_state.claimed_handler = ddup_claimed_handler; /* a held direct ACK stands down for a lower-id peer's claim */
     survey_begin(&state->survey_state, iotdata_node_config_string(MQTT_TOPIC_PREFIX), &state->inode, &state->mesh_state, &s_pool);

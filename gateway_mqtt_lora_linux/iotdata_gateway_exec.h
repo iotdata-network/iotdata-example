@@ -52,8 +52,7 @@ void process_sensor_packet(process_state_t *st, const uint8_t *packet_buffer, in
  * itself: every reading that reached the gateways only through a relay was acknowledged, claimed
  * to the other gateway (which dropped its own copy for it), and never published.
  */
-static void process_admit_sensor(process_state_t *st, const ddup_verdict_t verdict, const uint8_t *buf, int len, uint8_t variant, uint16_t station, uint16_t sequence, const char *topic_prefix, const char *via,
-                                 int packet_rssi_dbm) {
+static void process_admit_sensor(process_state_t *st, const ddup_verdict_t verdict, const uint8_t *buf, int len, uint8_t variant, uint16_t station, uint16_t sequence, const char *topic_prefix, const char *via, int packet_rssi_dbm) {
     switch (verdict) {
     case DDUP_PUBLISH:
         process_sensor_packet(st, buf, len, variant, station, sequence, topic_prefix, via, packet_rssi_dbm);
@@ -167,8 +166,7 @@ void process_mesh_packet(process_state_t *st, const uint8_t *packet_buffer, int 
                handler's, so it still asks that. */
             const bool reading = inner_ok && inner_variant != IOTDATA_MESH_VARIANT;
             const ddup_verdict_t verdict = reading ? ddup_admit(st->state_ddup, inner_station, inner_sequence) : DDUP_REJECT;
-            const bool is_new = reading ? (verdict != DDUP_REJECT)
-                                        : (!st->state_mesh->dedup_handler || st->state_mesh->dedup_handler(st->state_mesh->dedup_handler_ctx, fw.origin_station, fw.origin_sequence));
+            const bool is_new = reading ? (verdict != DDUP_REJECT) : (!st->state_mesh->dedup_handler || st->state_mesh->dedup_handler(st->state_mesh->dedup_handler_ctx, fw.origin_station, fw.origin_sequence));
             if (is_new)
                 st->state_mesh->stat_forwards_unwrapped++;
             else {
@@ -179,7 +177,7 @@ void process_mesh_packet(process_state_t *st, const uint8_t *packet_buffer, int 
             if (st->state_mesh->enabled)
                 mesh_transmit_ack(st->state_mesh, fw.origin_station, fw.origin_sequence);
             netw_note_forward(&st->network, fw.sender_station, now_ms); /* the relay's forwarding load */
-            if (inner_ok) /* no rssi: that hop is relay->gateway, not sensor->gateway */
+            if (inner_ok)                                               /* no rssi: that hop is relay->gateway, not sensor->gateway */
                 netw_note_receive(&st->network, fw.origin_station, inner_variant, fw.origin_sequence, NETW_PATH_MESH, is_new, 0, fw.sender_station, now_ms);
             if (is_new) {
                 /* A MESH FRAME INSIDE A FORWARD is handled exactly as one heard directly -- the
@@ -286,6 +284,8 @@ static uint8_t exec_node_table_count(const uint8_t entry) {
         return (uint8_t)netw_peer_count(&st->network);
     case IOTDATA_NODE_STATUS_FILTERS_ENTRY:
         return (uint8_t)filter_count(&st->filter);
+    case IOTDATA_NODE_STATUS_CONTENT_ENTRY:
+        return iotdata_node_content_table_count(&gateway_content, &gateway_offers);
     default:
         return 0;
     }
@@ -363,6 +363,8 @@ static bool exec_node_table_row(const uint8_t entry, const uint8_t index, uint8_
         iotdata_node_entry_put_u8(row, 3, (e->source == FILTER_AUTO) ? IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_AUTO : IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_MANUAL);
         return true;
     }
+    case IOTDATA_NODE_STATUS_CONTENT_ENTRY:
+        return iotdata_node_content_table_row(&gateway_content, &gateway_offers, index, row, hw_time_ms());
     default:
         return false;
     }

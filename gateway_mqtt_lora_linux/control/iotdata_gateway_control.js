@@ -67,7 +67,25 @@ const DEFAULTS = {
     batch: 30, // seconds between a relay's survey reports
 };
 
-const opts = { broker: DEFAULTS.broker, prefix: DEFAULTS.prefix, target: DEFAULTS.target, watch: 0, dryRun: false, verbose: false, debug: false, definitions: null, duration: DEFAULTS.duration, batch: DEFAULTS.batch, id: null };
+const opts = {
+    broker: DEFAULTS.broker,
+    prefix: DEFAULTS.prefix,
+    target: DEFAULTS.target,
+    watch: 0,
+    dryRun: false,
+    verbose: false,
+    debug: false,
+    definitions: null,
+    duration: DEFAULTS.duration,
+    batch: DEFAULTS.batch,
+    id: null,
+    /* a manifest's fields: all null, so the NODE applies its own defaults rather than this tool
+       deciding them in a second place */
+    name: null,
+    expiry: null,
+    encoding: null,
+    sig: null,
+};
 
 const display = {
     log: (...a) => console.log(...a),
@@ -82,11 +100,24 @@ const display = {
 
 const TARGETS_MAX = 8; // IOTDATA_CONTROL_TARGETS_MAX -- the gateway refuses a longer list outright
 
+/* A STATION HAS TO BE THE WHOLE WORD. parseInt stops at the first character it does not like and
+   does NOT complain, so `57d` -- which is how every log line and every `manage/from/<station>`
+   topic spells station 0x57D -- became decimal 57, and the command went to a different node. Typing
+   back what you just read is the obvious thing to do; it must not silently address somebody else.
+   Decimal stays the default, since changing that would redirect existing scripts; what is refused
+   is a word that is neither wholly decimal nor 0x-prefixed hex. */
+function parseStationWord(s) {
+    const w = String(s).toLowerCase();
+    if (/^0x[0-9a-f]+$/.test(w)) return parseInt(w, 16);
+    if (/^[0-9]+$/.test(w)) return parseInt(w, 10);
+    return NaN;
+}
+
 function parseTargetOne(t, whole) {
     const s = String(t).toLowerCase();
     if (s === 'all' || s === 'broadcast' || s === '*') return 'all';
-    const n = s.startsWith('0x') ? parseInt(s, 16) : parseInt(s, 10);
-    if (Number.isNaN(n) || n < 1 || n > 0xffe) throw new Error(`invalid target '${t}'${whole !== t ? ` in '${whole}'` : ''} (use all, or a station id 1..4094 / 0x001..0xFFE)`);
+    const n = parseStationWord(s);
+    if (Number.isNaN(n) || n < 1 || n > 0xffe) throw new Error(`invalid target '${t}'${whole !== t ? ` in '${whole}'` : ''} (use all, or a station id 1..4094 / 0x001..0xFFE -- hex needs the 0x)`);
     return n;
 }
 
@@ -95,7 +126,10 @@ function parseTargetOne(t, whole) {
 // gateway's fan-out, not a wire feature. `all` anywhere makes the whole thing a broadcast.
 function parseTarget(t) {
     if (t === undefined) throw new Error('--target needs a value');
-    const parts = String(t).split(',').map((p) => p.trim()).filter((p) => p.length > 0);
+    const parts = String(t)
+        .split(',')
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0);
     if (parts.length === 0) throw new Error('--target needs a value');
     if (parts.length === 1) return parseTargetOne(parts[0], t);
     const list = parts.map((p) => parseTargetOne(p, t));
@@ -108,8 +142,8 @@ function parseTarget(t) {
 // A concrete station id (decimal or 0x..) — for block/allow/unfilter/peers-remove.
 function parseStation(s) {
     if (s === undefined) throw new Error('this command needs a <station> id (1..4094 or 0x..)');
-    const n = String(s).toLowerCase().startsWith('0x') ? parseInt(s, 16) : parseInt(s, 10);
-    if (Number.isNaN(n) || n < 1 || n > 0xffe) throw new Error(`invalid station '${s}' (1..4094 or 0x001..0xFFE)`);
+    const n = parseStationWord(s);
+    if (Number.isNaN(n) || n < 1 || n > 0xffe) throw new Error(`invalid station '${s}' (1..4094 or 0x001..0xFFE -- hex needs the 0x)`);
     return n;
 }
 
@@ -149,7 +183,7 @@ const COMMANDS = {
     'vari': { summary: 'request VARIANT — iotdata variant suite produced' },
     'ctrl': { summary: 'request CONTROL — supported control operations' },
     'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope', scopes: 'node | mesh | stations | filters | peers | content | all, comma-separated   (default: node,mesh)' },
-    'conf': { summary: 'request CONFIG — the device\'s own settable values' },
+    'conf': { summary: "request CONFIG — the device's own settable values" },
     'conf-set': { summary: 'write one or more config values', takes: 'config', config: '<id>:<type>=<value> ...   e.g. 0x051:u8=20 0x042:u32=300000' },
     'diag': { summary: 'request DIAGNOSTICS — diagnostic operations and recordings' },
     'cont': { summary: 'request CONTENT — tbd' },
@@ -157,7 +191,6 @@ const COMMANDS = {
 
     // --- generic system control ---------------------------------------------------------------
     'boot': { summary: 'restart the node' },
-
 
     // --- diag: the recorder -------------------------------------------------------------------
     'diag-bbox-enable': { summary: 'enable recording' },
@@ -176,27 +209,46 @@ const COMMANDS = {
     // The tables have no read command of their own: each is `stat` with that table's scope word,
     // since a table IS a STATUS scope. Only what a scope cannot say -- print it on your own
     // console, change it -- is a command.
-    'node-stations-dump': { summary: 'print the stations table on the node\'s console' },
+    'node-stations-dump': { summary: "print the stations table on the node's console" },
     'node-filters-update': { summary: 'update one filter in the table', takes: 'station+action', actions: 'block | allow | none' },
     'node-filters-clear': { summary: 'remove all filters', takes: 'scope', scopes: 'all | manual | auto   (default: all)' },
-    'node-filters-dump': { summary: 'print the filters table on the node\'s console' },
+    'node-filters-dump': { summary: "print the filters table on the node's console" },
     'node-rollback': { summary: 'boot the PREVIOUS firmware image and keep it -- refused if there is not one' },
 
     // --- mesh management ----------------------------------------------------------------------
     'mesh-peers-update': { summary: 'update one peer in the table', takes: 'station+action', actions: 'remove | none' },
     'mesh-peers-clear': { summary: 'remove all peers (forcing re-discovery)' },
-    'mesh-peers-dump': { summary: 'print the peers table on the node\'s console' },
+    'mesh-peers-dump': { summary: "print the peers table on the node's console" },
 
     // --- content ------------------------------------------------------------------------------
     // Insert and download are absent and are not an omission: both are a byte STREAM, and the
     // only thing here that can carry one is the node's own serial console (esp32-tool) until the
-    // CONTENT TLVs exist. These four are what can be asked of a store from a distance.
-    'content-list': { summary: 'print the content store on the node\'s console' },
+    // CONTENT TLVs exist. What can be asked of a store from a distance is everything else: what it
+    // holds, what it has been TOLD that is, and -- for the node that owns an offer -- saying so.
+    'content-list': { summary: "print the content store on the node's console" },
     'content-delete': { summary: 'delete one file from the store', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
     'content-inspect': { summary: 'describe one file, and parse it if it is an OTA bundle', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
     'content-validate': { summary: 'read one file back and report its CRC-64', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
     'content-ota': { summary: 'what the firmware consumer is doing, and what the last attempt did' },
     'content-ota-apply': { summary: 'arm one held bundle to be applied now, clearing its refusal and attempt count', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
+
+    // --- content: the OFFERS half ---------------------------------------------------------------
+    // A manifest says what some content IS, which the bytes cannot: §3 leaves provisioning out of
+    // the protocol, so the source is a person. THE SIZE AND THE HASH ARE NOT TYPED HERE -- the node
+    // reads them off its own store when it authors the entry, so the only thing that can be got
+    // wrong is the description, and the reply states what was written down.
+    'content-manifest': {
+        summary: 'describe content this node holds, so it can be offered',
+        takes: 'manifest',
+        manifest: '<id in hex> --sig <id in hex>|self   [--name <text>] [--expiry <minutes>|indefinite] [--encoding <hex>]',
+    },
+    'content-manifests': { summary: 'print the offers this node knows, held or not, on its console' },
+    'content-advertise': {
+        summary: "put one of this node's OWN offers on the air (a cache may not re-originate one)",
+        takes: 'content+audience',
+        contents: '<id in hex> [<station>]   station omitted = broadcast, which is the normal case',
+    },
+    'content-revoke': { summary: 'withdraw an offer: announce it, then destroy the bytes here', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
 
     // --- mesh diagnostics: a DIRECTIVE, not a node command --------------------------------------
     'survey': { summary: 'ask the mesh who hears a station, and how well', takes: 'stations', stations: '<station> [<station> ...] or a comma-separated list, with --duration/--batch/--id' },
@@ -211,8 +263,7 @@ const COMMANDS = {
 function resolveCommand(words) {
     for (let n = Math.min(4, words.length); n >= 1; n--) {
         const joined = words.slice(0, n).join('-');
-        if (COMMANDS[joined] !== undefined)
-            return [joined, words.slice(n)];
+        if (COMMANDS[joined] !== undefined) return [joined, words.slice(n)];
     }
     return [words[0] ?? '', words.slice(1)];
 }
@@ -226,7 +277,10 @@ function convertResponse(text, convert) {
         obj = JSON.parse(text);
     } catch {
         // not the envelope: telemetry, or a bare line from something that does not wrap
-        return text.split('\n').map((l) => convert(l.trim()) ?? l).join('\n');
+        return text
+            .split('\n')
+            .map((l) => convert(l.trim()) ?? l)
+            .join('\n');
     }
     if (obj !== null && typeof obj === 'object' && typeof obj.record === 'string') {
         const decoded = convert(obj.record.trim());
@@ -274,7 +328,7 @@ function parseConfigAssignments(args) {
 
 function buildRequest(name, args) {
     if (name === 'raw') {
-        if (args[0] === undefined) throw new Error("raw: needs a JSON request, e.g. raw '{\"cmd\":\"stat\"}'");
+        if (args[0] === undefined) throw new Error('raw: needs a JSON request, e.g. raw \'{"cmd":"stat"}\'');
         let req;
         try {
             req = JSON.parse(args[0]);
@@ -290,23 +344,58 @@ function buildRequest(name, args) {
        here, locally, instead of travelling and coming back "unknown command". */
     const spec = COMMANDS[name];
     if (!spec) throw new Error(`unknown command '${name}' (try --help)`);
+    /* §4's ids are (station << 12) | counter and are only legible in hex, which is why this is not
+       parsed the way a station is. */
+    const parseContent = (cmd, word) => {
+        if (word === undefined) throw new Error(`${cmd}: name a content id (in hex)`);
+        if (!/^(0[xX])?[0-9a-fA-F]{1,6}$/.test(word)) throw new Error(`${cmd}: '${word}' is not a content id`);
+        return word;
+    };
     const req = { cmd: name, target: opts.target };
     if (spec.takes === 'station') req.station = parseStation(args[0]);
     else if (spec.takes === 'station+action') {
         req.station = parseStation(args[0]);
         if (args[1] !== undefined) req.action = args[1];
     } else if (spec.takes === 'content') {
-        const word = args[0];
-        if (word === undefined) throw new Error(`${name}: name a content id (in hex)`);
-        if (!/^(0[xX])?[0-9a-fA-F]{1,6}$/.test(word)) throw new Error(`${name}: '${word}' is not a content id`);
-        req.content = word;
+        req.content = parseContent(name, args[0]);
+    } else if (spec.takes === 'content+audience') {
+        /* The audience is who the OFFER is for and not who the command is for: --target picks the
+           node that will advertise, and this picks whom it advertises TO. Omitted means everybody,
+           which is what an advertisement normally is -- a named station is the test rig's way of
+           isolating one path, since a broadcast cannot be told from a relay's repeat of it. */
+        req.content = parseContent(name, args[0]);
+        if (args[1] !== undefined) req.station = parseStation(args[1]);
+    } else if (spec.takes === 'manifest') {
+        /* NAMED RATHER THAN POSITIONAL, because a program should not have to count words -- the
+           node's own console takes the same fields in order, since four optional words in a row is
+           still readable by hand. Every one of them has a default, and `indefinite` is the expiry
+           default because 0 is §3's revocation sentinel: forgetting to say costs nothing, and must
+           never withdraw the thing it was meant to offer. */
+        req.content = parseContent(name, args[0]);
+        /* THE SIGNATURE STREAM IS REQUIRED HERE AND NOWHERE BELOW. §3 makes it "mandatory to
+           provide, optional to use", and this is one of the two places that provides -- the other
+           being the node's own console. Every layer under them takes any value, forgivingly,
+           because a manifest off the air may legitimately carry 0 (it IS a signature stream) and
+           refusing one would make us the arbiter of somebody else's implementation. Here, where a
+           PERSON is describing an offer, forgetting it has to be impossible.
+           `self` is the deliberate zero: a signature stream's own manifest names none, since
+           hashing the hashes would recurse without end. */
+        if (opts.sig === null) throw new Error(`${name}: name the signature stream with --sig <id>, or --sig self if this IS one`);
+        req.sig = opts.sig === 'self' || opts.sig === 'none' ? '0' : parseContent(name, opts.sig);
+        if (opts.name !== null) req.name = opts.name;
+        if (opts.expiry !== null) req.expiry = opts.expiry;
+        if (opts.encoding !== null) req.encoding = opts.encoding;
     } else if (spec.takes === 'scope' && args[0] !== undefined) req.scope = args[0];
     else if (spec.takes === 'config') req.set = parseConfigAssignments(args);
     else if (spec.takes === 'stations') {
         /* A survey is not addressed to anybody: the gateway airs it and whoever hears it decides.
            Sending a target would suggest otherwise, so it is left off. */
         delete req.target;
-        const words = args.join(',').split(',').map((w) => w.trim()).filter((w) => w.length > 0);
+        const words = args
+            .join(',')
+            .split(',')
+            .map((w) => w.trim())
+            .filter((w) => w.length > 0);
         if (words.length === 0) throw new Error('survey: name at least one station to watch for');
         req.stations = words.map(parseStation);
         req.duration = opts.duration;
@@ -369,6 +458,10 @@ function parseArgv(argv) {
         else if (a === '--duration') opts.duration = Number(argv[++i]);
         else if (a === '--batch') opts.batch = Number(argv[++i]);
         else if (a === '--id') opts.id = argv[++i];
+        else if (a === '--name') opts.name = argv[++i];
+        else if (a === '--expiry') opts.expiry = argv[++i]; /* a string: `indefinite` is a legal value */
+        else if (a === '--encoding') opts.encoding = argv[++i];
+        else if (a === '--sig') opts.sig = argv[++i];
         else if (a === '--watch') {
             const n = Number(argv[i + 1]);
             if (!Number.isNaN(n) && argv[i + 1] !== undefined) {

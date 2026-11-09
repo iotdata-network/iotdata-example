@@ -170,6 +170,7 @@ static iotdata_node_t t_inode;
    only one optimisation level reports is exactly the kind a test build should carry. */
 #include "hpatch_lite.c"
 #include "iotdata_node_content.h"
+#include "iotdata_node_content_manifest.h"
 #include "iotdata_node_content_ota.h"
 #include "iotdata_node_content_control.h"
 #include "iotdata_gateway_node_content.h"
@@ -2168,6 +2169,25 @@ static int build_report(uint8_t *out, size_t size, uint16_t station, uint16_t se
     return (int)len;
 }
 
+/* A REAL RECEIVE ADVERTISEMENT, which build_report() above cannot make: it stuffs a CONTROL-shaped
+   kvr into whatever TLV it is asked for, and read as RECEIVE that makes key 0x01 a TYPES mask of
+   zero -- "I accept nothing" -- so a holder correctly delivers nothing and the frame looks like a
+   code fault. `delay_s` is what lets a test have a station that is KNOWN and not listening yet,
+   which is the only way to reach the held path from outside. */
+static int build_advert(uint8_t *out, size_t size, uint16_t station, uint16_t sequence, uint16_t duration_s, uint32_t delay_s) {
+    uint8_t kv[16];
+    const size_t kvlen = iotdata_node_receive_build(kv, sizeof(kv), duration_s, 0u /* no types: anything */, delay_s);
+    iotdata_encoder_t enc;
+    size_t len = 0;
+    if (iotdata_encode_begin(&enc, out, size, 0, station, sequence) != IOTDATA_OK)
+        return -1;
+    if (iotdata_encode_tlv(&enc, IOTDATA_NODE_TLV_RECEIVE, kv, (uint8_t)kvlen) != IOTDATA_OK)
+        return -1;
+    if (iotdata_encode_end(&enc, &len) != IOTDATA_OK)
+        return -1;
+    return (int)len;
+}
+
 static bool test_ctrl_short_names(void) {
     static const struct {
         const char *cmd;
@@ -3575,6 +3595,173 @@ static bool test_down_echo_is_not_published(void) {
     return true;
 }
 
+/*
+ * A BROADCAST DOWN IS ACTED ON, AND OUR OWN ECHO IS NOT. A gateway refused broadcasts outright
+ * because it could not tell another node's from the echo of its own coming back off a relay, and
+ * acting on the echo would double-count and double-report everything it sends to the fleet. That
+ * made it the one node in a fleet that could not be told what the fleet was told -- which matters
+ * the moment there is a second gateway, or a relay advertising content of its own.
+ *
+ * The way to tell them apart is to record what we originate as it goes out, which is the same ring
+ * that stops a command arriving twice by two paths being answered twice. One model, flat.
+ */
+static bool test_down_broadcast_acted_on_but_not_our_own_echo(void) {
+    reset_test_helpers();
+    static node_state_t ns;
+    memset(&ns, 0, sizeof(ns));
+    iotdata_node_init(&t_inode, 0x0001, NULL, 0u);
+    ns.inode = &t_inode;
+    ns.tx = test_packet_handler;
+    ns.pool = &t_pool;
+    ns.control = ctrl_from_iotdata;
+    iotdata_node_down_init(&ns.down, &t_pool);
+    iotdata_node_down_set_scan_ms(&ns.down, 0);
+
+    /* SOMEBODY ELSE'S BROADCAST, which we have never seen: acted on, like any other node would. */
+    uint8_t other[TEST_FRAME_MAX];
+    const int on = build_report(other, sizeof(other), IOTDATA_STATION_BROADCAST, IOTDATA_SEQUENCE_DOWN, IOTDATA_NODE_TLV_CONTROL);
+    ASSERT(on > 0);
+    ASSERT(node_on_packet(&ns, other, (size_t)on, IOTDATA_STATION_BROADCAST));
+    ASSERT_EQ_INT(ns.stat_rx, 1u);
+
+    /* THE SAME BYTES AGAIN, which is what a second path looks like: not acted on twice. One
+       `conf-set` coming back by three routes used to be three config reports. */
+    const uint32_t was = ns.stat_rx;
+    ASSERT(!node_on_packet(&ns, other, (size_t)on, IOTDATA_STATION_BROADCAST));
+    ASSERT_EQ_INT(ns.stat_rx, was);
+    ASSERT_EQ_INT(ns.acted.stat_repeats, 1u);
+
+    /* AND OUR OWN ORIGINATION IS DISOWNED AS IT GOES OUT, so the echo off a relay is a repeat
+       before anything can act on it -- which is the whole basis for accepting broadcasts at all. */
+    reset_test_helpers();
+    memset(&ns.acted, 0, sizeof(ns.acted));
+    const int before = packet_handler_calls;
+    const uint8_t kv[] = { IOTDATA_NODE_SUBJECT_NODE, IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP };
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), IOTDATA_STATION_BROADCAST, IOTDATA_NODE_TLV_CONTROL));
+    const int mine_len = captured_lengths[before];
+    ASSERT(mine_len > 0);
+    const uint32_t rx_before = ns.stat_rx;
+    /* exactly the bytes we put on the air, handed back as a relay would */
+    ASSERT(!node_on_packet(&ns, captured_packets[before], (size_t)mine_len, IOTDATA_STATION_BROADCAST));
+    ASSERT_EQ_INT(ns.stat_rx, rx_before);
+    ASSERT_EQ_INT(ns.acted.stat_repeats, 1u);
+
+    /* A UNICAST TO US still works exactly as it did: this changed what broadcast means here, not
+       what being addressed means. */
+    uint8_t mine[TEST_FRAME_MAX];
+    const int mn = build_report(mine, sizeof(mine), 0x0001, IOTDATA_SEQUENCE_DOWN, IOTDATA_NODE_TLV_CONTROL);
+    ASSERT(mn > 0);
+    ASSERT(node_on_packet(&ns, mine, (size_t)mn, 0x0001));
+
+    /* AND A DOWN FOR SOMEBODY ELSE is still none of our business. */
+    uint8_t theirs[TEST_FRAME_MAX];
+    const int tn = build_report(theirs, sizeof(theirs), 0x0F1B, IOTDATA_SEQUENCE_DOWN, IOTDATA_NODE_TLV_CONTROL);
+    ASSERT(tn > 0);
+    const uint32_t rx2 = ns.stat_rx;
+    ASSERT(!node_on_packet(&ns, theirs, (size_t)tn, 0x0F1B));
+    ASSERT_EQ_INT(ns.stat_rx, rx2);
+
+    (void)iotdata_node_down_clear(&ns.down);
+    return true;
+}
+
+/*
+ * ORIGINATE, HOLD, DELIVER -- the whole of the gateway's own down path, which nothing exercised
+ * end to end. The pieces each had cover: iotdata_node_down_* has its own suite in the relay, and
+ * node_send_down's immediate transmission is seen all over this one. What fell between them is
+ * the HELD copy, and that is the half the mechanism exists for.
+ *
+ * It was broken from the start. node_send_down() encoded into a pooled buffer and never recorded
+ * the length on it, so the frame went out at the right size and the held copy came back out at
+ * ZERO: handed to the radio, refused for being empty, and marked delivered. Every command to a
+ * node that was not listening was dropped by the one mechanism meant to catch it. A relay floods
+ * the same frame and holds it with a length its own receive path had set, so the fleet appeared to
+ * work -- which is why this is a test about a LENGTH and not about a command.
+ */
+static bool test_down_held_is_delivered_at_its_real_length(void) {
+    reset_test_helpers();
+    static node_state_t ns;
+    memset(&ns, 0, sizeof(ns));
+    iotdata_node_init(&t_inode, 0x0001, NULL, 0u);
+    ns.inode = &t_inode;
+    ns.tx = test_packet_handler;
+    ns.pool = &t_pool;
+    iotdata_node_down_init(&ns.down, &t_pool);
+    iotdata_node_down_set_scan_ms(&ns.down, 0);
+
+    /* THE TARGET HAS TO HAVE BEEN HEARD ANNOUNCING A WINDOW or the frame is not held at all --
+       a station nobody is the witness of cannot be delivered to. So it speaks first, with the
+       window CLOSED by the time the command is originated. */
+    uint8_t adv[TEST_FRAME_MAX];
+    const int an = build_advert(adv, sizeof(adv), 0x057D, 7, 30u, 600u); /* known, listening in ten minutes */
+    ASSERT(an > 0);
+    (void)node_on_packet(&ns, adv, (size_t)an, 0x057D);
+    ASSERT(ns.down.station[1].window_seen); /* it is on the table, and not yet listening */
+
+    /* Originate a command for it. The immediate transmission goes out whatever happens; what is
+       under test is what the table kept. */
+    const int before = packet_handler_calls;
+    const uint8_t kv[] = { IOTDATA_NODE_SUBJECT_NODE, IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP };
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), 0x057D, IOTDATA_NODE_TLV_CONTROL));
+    const int sent_len = captured_lengths[before];
+    ASSERT(sent_len > 0);
+    ASSERT_EQ_INT(ns.down.stat_stored, 1u); /* held, because no window was open */
+
+    /* AND NOW IT IS LISTENING. The held copy must come back out at the size it went in at. */
+    const int at = packet_handler_calls;
+    uint8_t adv2[TEST_FRAME_MAX];
+    const int an2 = build_advert(adv2, sizeof(adv2), 0x057D, 8, 30u, 0u); /* and now it is */
+    ASSERT(an2 > 0);
+    (void)node_on_packet(&ns, adv2, (size_t)an2, 0x057D);
+    ASSERT_EQ_INT(packet_handler_calls, at + 1); /* something was put on the air */
+    ASSERT_EQ_INT(captured_lengths[at], sent_len);
+    /* byte for byte, not merely the right length: a frame of the right size and the wrong content
+       would pass a length check and fail at the far end */
+    ASSERT(memcmp(captured_packets[at], captured_packets[before], (size_t)sent_len) == 0);
+    ASSERT_EQ_INT(ns.down.stat_delivered, 1u);
+    (void)iotdata_node_down_clear(&ns.down); /* the pool-leak check at the end counts what is held */
+    return true;
+}
+
+/* The same question for a BROADCAST, which is the case that actually bit: an advertisement is a
+   broadcast down frame, and a station that was not listening when it was originated depends
+   entirely on the held copy. A broadcast is also KEPT after sending, so this additionally pins
+   that the second station gets it at full length too. */
+static bool test_down_held_broadcast_reaches_every_station(void) {
+    reset_test_helpers();
+    static node_state_t ns;
+    memset(&ns, 0, sizeof(ns));
+    iotdata_node_init(&t_inode, 0x0001, NULL, 0u);
+    ns.inode = &t_inode;
+    ns.tx = test_packet_handler;
+    ns.pool = &t_pool;
+    iotdata_node_down_init(&ns.down, &t_pool);
+    iotdata_node_down_set_scan_ms(&ns.down, 0);
+
+    const int before = packet_handler_calls;
+    const uint8_t kv[] = { IOTDATA_NODE_SUBJECT_NODE, IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP };
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), IOTDATA_STATION_BROADCAST, IOTDATA_NODE_TLV_CONTROL));
+    const int sent_len = captured_lengths[before];
+    ASSERT(sent_len > 0);
+
+    /* two stations, each announcing a window afterwards -- neither heard the original */
+    const uint16_t who[2] = { 0x057D, 0x0153 };
+    for (int i = 0; i < 2; i++) {
+        const int at = packet_handler_calls;
+        uint8_t adv[TEST_FRAME_MAX];
+        const int an = build_advert(adv, sizeof(adv), who[i], (uint16_t)(20 + i), 30u, 0u);
+        ASSERT(an > 0);
+        (void)node_on_packet(&ns, adv, (size_t)an, who[i]);
+        ASSERT_EQ_INT(packet_handler_calls, at + 1);
+        ASSERT_EQ_INT(captured_lengths[at], sent_len); /* at full length, to each of them */
+    }
+    ASSERT_EQ_INT(ns.down.stat_delivered_bcast, 2u);
+    /* A BROADCAST IS KEPT AFTER SENDING -- every station has still to be given it -- so this one
+       is genuinely still held, and the pool-leak check at the end is right to say so. */
+    (void)iotdata_node_down_clear(&ns.down);
+    return true;
+}
+
 static bool test_forwarded_report_reaches_node_handler(void) {
     reset_test_helpers();
     static process_state_t ps;
@@ -3748,6 +3935,9 @@ int main(void) {
 
     RUN_TEST(control_report_is_published);
     RUN_TEST(down_echo_is_not_published);
+    RUN_TEST(down_broadcast_acted_on_but_not_our_own_echo);
+    RUN_TEST(down_held_is_delivered_at_its_real_length);
+    RUN_TEST(down_held_broadcast_reaches_every_station);
     RUN_TEST(forwarded_report_reaches_node_handler);
     RUN_TEST(forwarded_report_duplicate_not_republished);
 
