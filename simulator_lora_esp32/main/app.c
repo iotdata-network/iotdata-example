@@ -198,7 +198,8 @@ static void sim_content_begin(const uint32_t now_ms) {
 // CONTROL
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static iotdata_node_control_result_t sim_node_control(__attribute__((unused)) const uint16_t station, const uint8_t subject, const uint8_t action, const uint8_t *const val, const uint8_t vlen, const char **const reason) {
+static iotdata_node_control_result_t sim_node_control(__attribute__((unused)) const uint16_t station, const uint8_t subject, const uint8_t action, const uint8_t *const val, const uint8_t vlen, const uint32_t now_ms,
+                                                      const char **const reason) {
     switch (subject) {
     /* The recorder's own API answers the narrower "was it mine?", and has no refusal to express;
        content's answers all three, so a store that is not mounted or an update switched off comes
@@ -206,7 +207,7 @@ static iotdata_node_control_result_t sim_node_control(__attribute__((unused)) co
     case IOTDATA_NODE_TLV_DIAGNOSTICS:
         return iotdata_node_control_result_of(iotdata_node_diagnostics_control(subject, action, val, vlen));
     case IOTDATA_NODE_TLV_CONTENT:
-        return iotdata_node_content_control(subject, action, val, vlen, reason);
+        return iotdata_node_content_control(subject, action, val, vlen, now_ms, reason);
     default:
         return IOTDATA_NODE_CONTROL_RESULT_UNKNOWN; /* not ours: the node layer counts it unknown */
     }
@@ -349,7 +350,7 @@ static void receive_packets(__attribute__((unused)) iotsim_t *const sim) {
         for (int i = 0; i < SIM_SENSORS; i++)
             if (iotdata_node_window_active(&s_nodes[i], hw_time_ms())) {
                 bool reboot = false;
-                if (iotdata_node_on_frame(&s_nodes[i], buf, (size_t)len, &reboot))
+                if (iotdata_node_on_frame(&s_nodes[i], buf, (size_t)len, now, &reboot))
                     ESP_LOGI(__tag_app, "node: station=%03" PRIX16 " acted on a downstream command", iotdata_node_station(&s_nodes[i]));
                 sim_sequence_resync(i); /* a reply to the command is a frame from the node */
                 if (reboot) {
