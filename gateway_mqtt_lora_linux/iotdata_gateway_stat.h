@@ -222,7 +222,7 @@ void stat_get_totals(const stat_state_t *s, stat_totals_t *out) {
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-void stat_on_packet_decoded(stat_state_t *s, uint16_t station, uint16_t sequence, uint8_t variant_id, uint16_t length, const iotdata_decoder_t *dec) {
+void stat_on_packet_decoded(stat_state_t *s, uint16_t station, uint16_t sequence, uint8_t variant_id, uint16_t length, iotdata_decoder_t *dec) {
     const time_t now = hw_clock();
     stat_station_t *st = stat_station_find_or_create(s, station, now);
     st->packet_count++;
@@ -245,18 +245,25 @@ void stat_on_packet_decoded(stat_state_t *s, uint16_t station, uint16_t sequence
     }
     stat_ring_add(&st->ring, now);
 #if defined(IOTDATA_ENABLE_BATTERY)
-    if (dec && IOTDATA_FIELD_PRESENT(dec->fields, IOTDATA_FIELD_BATTERY)) {
-        st->last_battery_level = dec->battery_level;
-        st->last_battery_charging = dec->battery_charging;
-        st->last_battery_valid = true;
+    if (dec) {
+        uint8_t level_percent;
+        bool charging;
+        if (iotdata_decode_battery(dec, &level_percent, &charging) == IOTDATA_OK) {
+            st->last_battery_level = level_percent;
+            st->last_battery_charging = charging;
+            st->last_battery_valid = true;
+        }
     }
 #endif
 #if defined(IOTDATA_ENABLE_LINK)
-    if (dec && IOTDATA_FIELD_PRESENT(dec->fields, IOTDATA_FIELD_LINK)) {
-        st->last_link_rssi = dec->link_rssi;
-        st->last_link_valid = true;
-        st->link_rssi_sum += (int32_t)dec->link_rssi;
-        st->link_rssi_cnt++;
+    if (dec) {
+        int8_t rssi_dbm;
+        if (iotdata_decode_link(dec, &rssi_dbm, NULL) == IOTDATA_OK) {
+            st->last_link_rssi = rssi_dbm;
+            st->last_link_valid = true;
+            st->link_rssi_sum += (int32_t)rssi_dbm;
+            st->link_rssi_cnt++;
+        }
     }
 #endif
     (void)dec;

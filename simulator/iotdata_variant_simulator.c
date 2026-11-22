@@ -544,65 +544,111 @@ bool iotsim_sensor_sequence_set(iotsim_t *sim, int index, uint16_t sequence) {
 #include "iotdata.c"
 #pragma GCC diagnostic pop
 
-static void _print_decoded(const iotdata_decoder_t *d, uint8_t variant) {
-    /* Common fields */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_BATTERY))
-        printf("  bat=%" PRIu8 "%%%s", d->battery_level, d->battery_charging ? "(chg)" : "");
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_LINK))
-        printf("  rssi=%" PRId16 " snr=%.0f", d->link_rssi, (double)d->link_snr);
+static void _print_decoded(iotdata_decoder_t *d, uint8_t variant) {
 
-    /* Environment */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_ENVIRONMENT))
-        printf("  T=%.2f P=%" PRIu16 " H=%" PRIu8, (double)d->temperature, d->pressure, d->humidity);
-    else if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_TEMPERATURE))
-        printf("  T=%.2f", (double)d->temperature);
+    /* Common fields */
+    {
+        uint8_t level_percent;
+        bool charging;
+        if (iotdata_decode_battery(d, &level_percent, &charging) == IOTDATA_OK)
+            printf("  bat=%" PRIu8 "%%%s", level_percent, charging ? "(chg)" : "");
+    }
+    {
+        int8_t rssi_dbm;
+        iotdata_float_t snr_db;
+        if (iotdata_decode_link(d, &rssi_dbm, &snr_db) == IOTDATA_OK)
+            printf("  rssi=%" PRId16 " snr=%.0f", rssi_dbm, (double)snr_db);
+    }
+
+    /* Environment, or Temperature */
+    {
+        iotdata_float_t temp_c;
+        uint16_t pressure_hpa;
+        uint8_t humidity_pct;
+        if (iotdata_decode_environment(d, &temp_c, &pressure_hpa, &humidity_pct) == IOTDATA_OK)
+            printf("  T=%.2f P=%" PRIu16 " H=%" PRIu8, (double)temp_c, pressure_hpa, humidity_pct);
+        else if (iotdata_decode_temperature(d, &temp_c) == IOTDATA_OK)
+            printf("  T=%.2f", (double)temp_c);
+    }
 
     /* Wind */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_WIND))
-        printf("  W=%.1f/%" PRIu16 "/%.1f", (double)d->wind_speed, d->wind_direction, (double)d->wind_gust);
+    {
+        iotdata_float_t speed_ms, gust_ms;
+        uint16_t direction_deg;
+        if (iotdata_decode_wind(d, &speed_ms, &direction_deg, &gust_ms) == IOTDATA_OK)
+            printf("  W=%.1f/%" PRIu16 "/%.1f", (double)speed_ms, direction_deg, (double)gust_ms);
+    }
 
     /* Rain */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_RAIN))
-        printf("  R=%" PRIu8 "/%" PRIu8, d->rain_rate, d->rain_size10);
+    {
+        uint8_t rate_mmhr, size10_mmd;
+        if (iotdata_decode_rain(d, &rate_mmhr, &size10_mmd) == IOTDATA_OK)
+            printf("  R=%" PRIu8 "/%" PRIu8, rate_mmhr, size10_mmd);
+    }
 
     /* Solar */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_SOLAR))
-        printf("  S=%" PRIu16 "/UV%" PRIu8, d->solar_irradiance, d->solar_ultraviolet);
+    {
+        uint16_t irradiance_wm2;
+        uint8_t ultraviolet_index;
+        if (iotdata_decode_solar(d, &irradiance_wm2, &ultraviolet_index) == IOTDATA_OK)
+            printf("  S=%" PRIu16 "/UV%" PRIu8, irradiance_wm2, ultraviolet_index);
+    }
 
     /* Depth */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_DEPTH))
-        printf("  D=%" PRIu16, d->depth);
+    {
+        uint16_t depth_cm;
+        if (iotdata_decode_depth(d, &depth_cm) == IOTDATA_OK)
+            printf("  D=%" PRIu16, depth_cm);
+    }
 
     /* Humidity standalone (soil moisture) */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_HUMIDITY))
-        printf("  H=%" PRIu8 "%%", d->humidity);
+    {
+        uint8_t humidity_pct;
+        if (iotdata_decode_humidity(d, &humidity_pct) == IOTDATA_OK)
+            printf("  H=%" PRIu8 "%%", humidity_pct);
+    }
 
-    /* Air quality */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_AIR_QUALITY)) {
-        printf("  AQ=%" PRIu16, d->aq_index);
-        if (d->aq_pm_present)
-            printf(" PM[%" PRIu16 "/%" PRIu16 "/%" PRIu16 "/%" PRIu16 "]", d->aq_pm[0], d->aq_pm[1], d->aq_pm[2], d->aq_pm[3]);
-        if (d->aq_gas_present & 0x01)
-            printf(" VOC=%" PRIu16, d->aq_gas[0]);
-        if (d->aq_gas_present & 0x02)
-            printf(" NOx=%" PRIu16, d->aq_gas[1]);
-        if (d->aq_gas_present & 0x04)
-            printf(" CO2=%" PRIu16, d->aq_gas[2]);
-    } else if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_AIR_QUALITY_INDEX)) {
-        printf("  AQI=%" PRIu16, d->aq_index);
+    /* Air quality, or index */
+    {
+        uint16_t aq_index;
+        uint8_t pm_present, gas_present;
+        uint16_t pm[IOTDATA_AIR_QUALITY_PM_COUNT], gas[IOTDATA_AIR_QUALITY_GAS_COUNT];
+        if (iotdata_decode_air_quality(d, &aq_index, &pm_present, pm, &gas_present, gas) == IOTDATA_OK) {
+            printf("  AQ=%" PRIu16, aq_index);
+            if (pm_present)
+                printf(" PM[%" PRIu16 "/%" PRIu16 "/%" PRIu16 "/%" PRIu16 "]", pm[0], pm[1], pm[2], pm[3]);
+            if (gas_present & 0x01)
+                printf(" VOC=%" PRIu16, gas[0]);
+            if (gas_present & 0x02)
+                printf(" NOx=%" PRIu16, gas[1]);
+            if (gas_present & 0x04)
+                printf(" CO2=%" PRIu16, gas[2]);
+        } else if (iotdata_decode_air_quality_index(d, &aq_index) == IOTDATA_OK) {
+            printf("  AQI=%" PRIu16, aq_index);
+        }
     }
 
     /* Radiation */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_RADIATION))
-        printf("  rad=%" PRIu16 "/%.2f", d->radiation_cpm, (double)d->radiation_dose);
+    {
+        uint16_t cpm;
+        iotdata_float_t usvh;
+        if (iotdata_decode_radiation(d, &cpm, &usvh) == IOTDATA_OK)
+            printf("  rad=%" PRIu16 "/%.2f", cpm, (double)usvh);
+    }
 
     /* Clouds */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_CLOUDS))
-        printf("  C=%" PRIu8, d->clouds);
+    {
+        uint8_t okta;
+        if (iotdata_decode_clouds(d, &okta) == IOTDATA_OK)
+            printf("  C=%" PRIu8, okta);
+    }
 
     /* Flags */
-    if (IOTDATA_FIELD_PRESENT(d->fields, IOTDATA_FIELD_FLAGS))
-        printf("  F=%" PRIu8, d->flags);
+    {
+        uint8_t flags;
+        if (iotdata_decode_flags(d, &flags) == IOTDATA_OK)
+            printf("  F=%" PRIu8, flags);
+    }
 
     (void)variant;
 }
