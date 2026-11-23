@@ -548,7 +548,10 @@ bool app_init(void) {
         if (!iotdata_node_bind(&app_state.operating->node, &app_state.running->node, STATE_TAG))
             ESP_LOGW(__tag_app, "state: persistence failed (bind STATE_TAG)");
         const bool restored = iotdata_node_state_load(&app_state.running->node);
-        ESP_LOGI(__tag_app, "state: %u block(s), %s", (unsigned)app_state.running->node.count, restored ? "restored" : "defaulted");
+        char sbuf[IOTDATA_NODE_STATE_STR_MAX + 1];
+        ESP_LOGI(__tag_app, "state: %s, %s", restored ? "restored" : "defaulted", iotdata_node_state_str(&app_state.running->node, sbuf, sizeof(sbuf)));
+        if (!iotdata_node_state_fits(&app_state.running->node))
+            ESP_LOGE(__tag_app, "state: the registered blocks do not fit -- NOTHING will persist");
         if (iotdata_node_station_restore(&app_state.operating->node, &app_state.running->settings))
             ESP_LOGI(__tag_app, "node: station=%" PRIu16 " restored from settings", iotdata_node_station(&app_state.operating->node));
         if (!iotdata_node_config_load(&app_state.running->datastore))

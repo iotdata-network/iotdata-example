@@ -2390,6 +2390,42 @@ static bool test_config_report_json(void) {
     return true;
 }
 
+/* A SETTINGS REPORT CARRIES ONE RECORD PER SUBJECT, all under the key `report`, and a JSON object
+   cannot hold the same name five times -- a reader keeps one of them and silently loses the rest.
+   The renderer already collected a repeated key into an array, but only where the value happened
+   to be TEXT, because diagnostics records were the only repeated key there had ever been. A rule
+   record is raw bytes, so it took the hex branch and five records became one.
+ *
+ * This is the shape a system test asserts on, and it came off the bench rather than out of a
+ * review: five rules went over the air and the published JSON named one. */
+static bool test_settings_report_json_repeats_as_array(void) {
+    uint8_t kv[128];
+    iotdata_kvr_t b;
+    iotdata_kvr_init(&b, kv, sizeof(kv));
+    iotdata_kvr_add_u16(&b, IOTDATA_NODE_SETTINGS_STATION, 0xF1B);
+    iotdata_kvr_add_u8(&b, IOTDATA_NODE_SETTINGS_TOTAL, 3);
+    /* the three the bench actually reported, in the wire's own order: [subject][trigger][p][s][x] */
+    const uint8_t r0[] = { IOTDATA_NODE_TLV_RECEIVE, IOTDATA_NODE_TRIGGER_ON_PERIOD, 0x01, 0x68, 0x00, 0x05, 0x00, 0x00 };
+    const uint8_t r1[] = { IOTDATA_NODE_TLV_VERSION, IOTDATA_NODE_TRIGGER_AT_STARTUP, 0, 0, 0, 0, 0, 0 };
+    const uint8_t r2[] = { IOTDATA_NODE_TLV_CONFIG, IOTDATA_NODE_TRIGGER_ON_CHANGE, 0, 0, 0, 0, 0, 0 };
+    iotdata_kvr_add(&b, IOTDATA_NODE_SETTINGS_REPORT, r0, (uint8_t)sizeof(r0));
+    iotdata_kvr_add(&b, IOTDATA_NODE_SETTINGS_REPORT, r1, (uint8_t)sizeof(r1));
+    iotdata_kvr_add(&b, IOTDATA_NODE_SETTINGS_REPORT, r2, (uint8_t)sizeof(r2));
+
+    cJSON *const root = cJSON_CreateObject();
+    ASSERT(root != NULL);
+    node_json_kvr(NULL, root, IOTDATA_NODE_TLV_SETTINGS, kv, b.len);
+    ASSERT_EQ_INT((int)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "station")), 0xF1B);
+    ASSERT_EQ_INT((int)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "total")), 3); /* and TOTAL is a NUMBER, not the retired key that shared its number */
+    cJSON *const rep = cJSON_GetObjectItem(root, "report");
+    ASSERT(rep != NULL && cJSON_IsArray(rep));
+    ASSERT_EQ_INT(cJSON_GetArraySize(rep), 3); /* all three, which is the whole point */
+    ASSERT(strcmp(cJSON_GetStringValue(cJSON_GetArrayItem(rep, 0)), "0002016800050000") == 0);
+    ASSERT(strcmp(cJSON_GetStringValue(cJSON_GetArrayItem(rep, 2)), "0503000000000000") == 0);
+    cJSON_Delete(root);
+    return true;
+}
+
 /* A table report must render as decoded rows, not as strings. The generic renderer hands a value
    to iotdata_kvr_str, which stops at the first NUL -- and a row is full of them, so a row rendered
    that way loses almost everything. This is the end-to-end shape a reader actually receives. */
@@ -2847,6 +2883,62 @@ static bool test_manage_from_topic_is_keyed_by_station(void) {
     return true;
 }
 
+/* THE GATEWAY ON THE SHARED SCHEDULER, which is the whole of step 1c: node_tick() no longer keeps a
+   cadence array, a stamp array and a startup bitmap of its own -- it arms iotdata_node_schedule_*
+   on its first pass and asks it for one due report per pass after that. This is the acid test the
+   flash test is the air-side half of: the legs are proven here, on the host, with no radio.
+ *
+ * VERSION, deliberately: on_change and on_event mean nothing for a firmware identity, so at-startup
+ * and on-period are the whole of its schedule and the two are what a first integration must show. */
+static bool test_node_schedule_drives_the_gateway(void) {
+    node_state_t ns;
+    memset(&ns, 0, sizeof(ns));
+    iotdata_node_init(&t_inode, 0x0001, NULL, 0u);
+    ASSERT(node_begin(&ns, &t_inode, NULL, &t_pool, test_packet_handler, NULL, NULL, NULL, NULL, NULL, 0, "pre"));
+
+    /* a schedule of exactly two rules, so every report below is attributable */
+    iotdata_node_settings_t set;
+    iotdata_node_settings_defaults(&set, 0x0001);
+    for (uint8_t t = 0; t < IOTDATA_NODE_TLV_SYSTEM_COUNT; t++)
+        if (iotdata_node_tlv_is_reportable(t))
+            ASSERT(iotdata_node_settings_rules_set(&set, t, NULL, 0));
+    ASSERT(iotdata_node_settings_rules_set(&set, IOTDATA_NODE_TLV_VERSION, &(iotdata_node_settings_rule_t){ .trigger = IOTDATA_NODE_TRIGGER_AT_STARTUP }, 1));
+    ASSERT(iotdata_node_settings_rules_set(&set, IOTDATA_NODE_TLV_STATUS, &(iotdata_node_settings_rule_t){ .trigger = IOTDATA_NODE_TRIGGER_ON_PERIOD, .period_m = 10 }, 1));
+    node_settings_attach(&ns, &set, NULL);
+
+    uint32_t now = 1000;
+    node_tick(&ns, now);
+    ASSERT(ns.schedule_begun);
+    ASSERT_EQ_INT(ns.stat_reports, 0u); /* the pass that armed it sends nothing */
+
+    /* THIS GATEWAY'S OWN PLACE IN THE STARTUP WINDOW. A fleet that lost power together must not
+       announce in one second, so the offset is per node and the test asks rather than assumes. */
+    const uint32_t off = iotdata_node_schedule_jitter_ms(&t_inode);
+    ASSERT(off < (uint32_t)IOTDATA_NODE_SETTINGS_DEFAULT_STARTUP_BACKOFF_MS);
+    for (uint32_t t = 0; t + 1000u < off; t += 1000u)
+        node_tick(&ns, now + t);
+    if (off > 0u)
+        ASSERT_EQ_INT(ns.stat_reports, 0u); /* nothing before that moment */
+    node_tick(&ns, now + off);
+    ASSERT_EQ_INT(ns.stat_reports, 1u); /* VERSION, the only at-startup rule there is */
+    node_tick(&ns, now + off + 1000u);
+    ASSERT_EQ_INT(ns.stat_reports, 1u); /* and at-startup is once */
+
+    /* and the period, which carries the same offset as its phase */
+    now += 10u * 60u * 1000u;
+    if (off > 0u) {
+        node_tick(&ns, now);
+        ASSERT_EQ_INT(ns.stat_reports, 1u); /* ten minutes exactly: the phase has not run */
+    }
+    node_tick(&ns, now + off);
+    ASSERT_EQ_INT(ns.stat_reports, 2u); /* STATUS */
+    node_tick(&ns, now + off + 60000u);
+    ASSERT_EQ_INT(ns.stat_reports, 2u); /* a minute later is not ten */
+    node_tick(&ns, now + off + 10u * 60u * 1000u);
+    ASSERT_EQ_INT(ns.stat_reports, 3u); /* and ten minutes later is */
+    return true;
+}
+
 static bool test_diagnostics_clock_is_monotonic_and_seeded(void) {
     ASSERT(iotdata_node_diagnostics_begin(0, true));
     blackbox_handle_t *const h = iotdata_node_diagnostics_handle();
@@ -3191,7 +3283,12 @@ static bool test_gateway_settings_fused_and_pinned(void) {
 
     FILE *f = fopen(cfg, "w");
     ASSERT(f != NULL);
-    fputs("node-station = 7\nnode-interval-m = 90\nnode-report-status-period-s = 1800\n", f);
+    /* THE KEYS AS THEY NOW ARE: ONE PER SUBJECT, whose value is that subject's whole rule list.
+       `node-interval-m` and `node-window-s` were scalars beside the table; then three keys per
+       subject named three fields of it; now the key is the same unit the rule is. RECEIVE's period
+       is how often its window opens and its scope is how long it stays open, so the two numbers
+       that used to be two rows are one rule on one row. */
+    fputs("node-station = 7\nnode-report-receive = on-period:90m/5\nnode-report-status = on-period:30m\n", f);
     fclose(f);
 
     iotdata_node_config_defaults();
@@ -3208,23 +3305,33 @@ static bool test_gateway_settings_fused_and_pinned(void) {
     ASSERT_EQ_INT(iotdata_node_settings_station(&gateway_settings), 7);
     ASSERT_EQ_INT(iotdata_node_settings_interval_s(&gateway_settings) / 60u, 90); /* the interval is MINUTES */
     ASSERT_EQ_INT(iotdata_node_settings_period_s(&gateway_settings, IOTDATA_NODE_TLV_STATUS), 1800);
-    /* and one nobody mentioned is at the seeded default, not at zero */
-    ASSERT_EQ_INT(iotdata_node_settings_window_s(&gateway_settings), IOTDATA_NODE_SETTINGS_DEFAULT_WINDOW_S);
+    /* THE WINDOW CAME WITH THE PERIOD, because they are one rule on one row -- and the row HAS to
+       state it: RECEIVE's rule is refused without a window, since 0 on the wire means "unstated"
+       and a holder reads that as the system default, which this node would not be awake for. */
+    ASSERT_EQ_INT(iotdata_node_settings_window_s(&gateway_settings), 5);
+    /* AND A LIST IS AN ASSIGNMENT: the status row named one rule, so STATUS now has exactly that
+       one and the on-change rule the defaults seeded is GONE. That is the contract, and it is the
+       thing to know before writing a row by hand. */
+    ASSERT_EQ_INT(iotdata_node_settings_rule_count(&gateway_settings, IOTDATA_NODE_TLV_STATUS), 1);
 
     /* A RUNTIME CHANGE goes back to the same file -- and only what moved. */
     gateway_config_overlay_path = ovl;
     iotdata_node_settings_saver_attach(gateway_settings_save);
     iotdata_node_config_saver_attach(gateway_config_save);
-    gateway_settings.window_s = 25;
+    {
+        const int kw = iotdata_node_settings_key_index("node-report-receive");
+        ASSERT(kw >= 0);
+        ASSERT(iotdata_node_settings_key_write(&gateway_settings, kw, "on-period:90m/25"));
+    }
     ASSERT(iotdata_node_settings_commit(&gateway_settings, NULL));
     {
         f = fopen(ovl, "r");
         ASSERT(f != NULL);
         bool wrote_window = false, leaked_theirs = false;
         while (fgets(line, sizeof(line), f) != NULL) {
-            if (strstr(line, "node-window-s") != NULL && strstr(line, "25") != NULL)
+            if (strstr(line, "node-report-receive") != NULL && strstr(line, "/25") != NULL)
                 wrote_window = true;
-            if (strstr(line, "node-interval-m") != NULL || strstr(line, "node-report-status-period-s") != NULL)
+            if (strstr(line, "node-report-status") != NULL)
                 leaked_theirs = true; /* those came from the operator's file and are still theirs */
         }
         fclose(f);
@@ -3273,15 +3380,18 @@ static bool test_gateway_settings_fused_and_pinned(void) {
     _iotdata_node_settings_pin = 0;
     _iotdata_node_settings_pin_report = 0;
     {
-        char *pargv[] = { (char *)(uintptr_t)"gw", (char *)(uintptr_t)"--config", cfg, (char *)(uintptr_t)"--overlay", ovl, (char *)(uintptr_t)"--mesh-beacon-interval-s", (char *)(uintptr_t)"45", (char *)(uintptr_t)"--node-window-s",
-                          (char *)(uintptr_t)"70" };
+        char *pargv[] = { (char *)(uintptr_t)"gw", (char *)(uintptr_t)"--config", cfg, (char *)(uintptr_t)"--overlay", ovl, (char *)(uintptr_t)"--mesh-beacon-interval-s", (char *)(uintptr_t)"45",
+                          (char *)(uintptr_t)"--node-report-receive", (char *)(uintptr_t)"on-period:90m/70" };
         ASSERT(gateway_config_load(9, pargv));
     }
     ASSERT_EQ_INT(iotdata_node_config_u16(MESH_BEACON_INTERVAL_S), 45);
     ASSERT_EQ_INT(iotdata_node_settings_window_s(&gateway_settings), 70); /* the argument beat the overlay */
     ASSERT(iotdata_node_config_is_pinned(IOTDATA_NODE_CFG_MESH_BEACON_INTERVAL_S));
-    ASSERT(iotdata_node_settings_is_pinned(IOTDATA_NODE_SETTINGS_PIN_WINDOW));
-    ASSERT(!iotdata_node_settings_is_pinned(IOTDATA_NODE_SETTINGS_PIN_INTERVAL)); /* that one came from the file */
+    /* PINNED PER SUBJECT, not per field, and that follows from the shape rather than being a
+       loosening: the three fields of a rule are one instruction, so "open every two hours for five
+       thousand seconds" must not be assemblable out of one pinned half and one accepted half. */
+    ASSERT(iotdata_node_settings_report_is_pinned(IOTDATA_NODE_TLV_RECEIVE));
+    ASSERT(!iotdata_node_settings_report_is_pinned(IOTDATA_NODE_TLV_STATUS)); /* that one came from the file */
 
     /* refused over the air */
     {
@@ -3298,21 +3408,28 @@ static bool test_gateway_settings_fused_and_pinned(void) {
     ASSERT_EQ_INT(iotdata_node_config_u16(MESH_BEACON_INTERVAL_S), 45);
     ASSERT(iotdata_node_config_refusal(IOTDATA_NODE_CFG_MESH_BEACON_INTERVAL_S, false) != NULL);
 
-    /* a pinned SETTING likewise, over the air: the RECEIVE triple arrives whole and the pinned
-       field alone stays put, which is why it is pinned per field rather than per key */
+    /* a pinned SETTING likewise, over the air: two subjects arrive in one write, and the pinned one
+       is refused while the other takes -- so a refusal is per subject and not per frame */
     {
-        uint8_t kvbuf[32];
+        uint8_t kvbuf[64];
         iotdata_kvr_t kv;
         iotdata_kvr_init(&kv, kvbuf, sizeof(kvbuf));
-        uint8_t r[IOTDATA_NODE_SETTINGS_RECEIVE_SIZE];
-        iotdata_node_settings_put_u16(r, 0, 12); /* window: pinned */
-        iotdata_node_settings_put_u16(r, 2, 30); /* interval: not */
-        iotdata_node_settings_put_u16(r, 4, 0);
-        iotdata_kvr_add(&kv, IOTDATA_NODE_SETTINGS_RECEIVE, r, (uint8_t)sizeof(r));
+        uint8_t e[IOTDATA_NODE_SETTINGS_REPORT_HEAD + IOTDATA_NODE_SETTINGS_RULE_SIZE];
+        e[0] = IOTDATA_NODE_TLV_RECEIVE; /* pinned: held */
+        e[1] = IOTDATA_NODE_TRIGGER_ON_PERIOD;
+        iotdata_node_settings_put_u16(e, 2, 30); /* period: every half hour */
+        iotdata_node_settings_put_u16(e, 4, 12); /* scope: a twelve-second window */
+        iotdata_node_settings_put_u16(e, 6, 0);
+        iotdata_kvr_add(&kv, IOTDATA_NODE_SETTINGS_REPORT, e, (uint8_t)sizeof(e));
+        e[0] = IOTDATA_NODE_TLV_STATUS; /* not pinned: takes */
+        iotdata_node_settings_put_u16(e, 2, 45);
+        iotdata_node_settings_put_u16(e, 4, 0);
+        iotdata_kvr_add(&kv, IOTDATA_NODE_SETTINGS_REPORT, e, (uint8_t)sizeof(e));
         ASSERT(iotdata_node_settings_apply(&gateway_settings, kvbuf, kv.len));
     }
-    ASSERT_EQ_INT(iotdata_node_settings_window_s(&gateway_settings), 70);         /* held */
-    ASSERT_EQ_INT(iotdata_node_settings_interval_s(&gateway_settings) / 60u, 30); /* took */
+    ASSERT_EQ_INT(iotdata_node_settings_window_s(&gateway_settings), 70);                        /* held, whole */
+    ASSERT_EQ_INT(iotdata_node_settings_interval_s(&gateway_settings) / 60u, 90);                /* and so is its period */
+    ASSERT_EQ_INT(iotdata_node_settings_period_s(&gateway_settings, IOTDATA_NODE_TLV_STATUS), 45u * 60u); /* took */
 
     _iotdata_node_settings_pin = 0;
     _iotdata_node_settings_pin_report = 0;
@@ -3321,6 +3438,89 @@ static bool test_gateway_settings_fused_and_pinned(void) {
     (void)remove(ovl);
     (void)rmdir(dir);
     iotdata_node_config_defaults();
+    return true;
+}
+
+/* THE SETTINGS WRITE PATH, which did not exist: a manager could not set a reporting rule over the
+   air at all, in either direction, and `sett` was not even a request the protocol could ask.
+ *
+ * THE RULE LISTS TRAVEL AS TEXT AND ARE PARSED HERE, in the gateway, by the one C parser the config
+   file and the device console also use -- the opposite of what a config write does with its ids,
+   and for a stated reason: an id has no grammar, a rule list does, and a second copy of a grammar
+   in the client is the drift `make check` in control/ exists to catch. */
+static bool test_settings_set_builds_records(void) {
+    uint8_t out[128];
+    const char *why = NULL;
+    cJSON *root = cJSON_Parse("{\"cmd\":\"sett-set\",\"target\":\"F1B\",\"set\":{\"station\":3867,\"status\":\"on-period:360m, on-change:1m/0x0001\",\"config\":\"never\"}}");
+    ASSERT(root != NULL);
+    const size_t n = ctrl_settings_build(root, out, sizeof(out), &why);
+    cJSON_Delete(root);
+    ASSERT(n > 0);
+
+    /* decoded back off the wire, because that is the only check that matters */
+    size_t cur = 0;
+    uint8_t key, vlen;
+    const uint8_t *val;
+    int station = -1, records = 0;
+    bool saw_status = false, saw_config_empty = false;
+    while (iotdata_kvr_next(out, n, &cur, &key, &val, &vlen)) {
+        if (key == IOTDATA_NODE_SETTINGS_STATION && vlen == 2)
+            station = (int)iotdata_node_settings_get_u16(val, 0);
+        else if (key == IOTDATA_NODE_SETTINGS_REPORT && vlen >= 1) {
+            records++;
+            if (val[0] == IOTDATA_NODE_TLV_STATUS && vlen == IOTDATA_NODE_SETTINGS_REPORT_HEAD + 2u * IOTDATA_NODE_SETTINGS_RULE_SIZE) {
+                saw_status = val[1] == IOTDATA_NODE_TRIGGER_ON_PERIOD && iotdata_node_settings_get_u16(val, 2) == 360u && val[8] == IOTDATA_NODE_TRIGGER_ON_CHANGE &&
+                             iotdata_node_settings_get_u16(val, 9) == 1u && iotdata_node_settings_get_u16(val, 11) == 0x0001u;
+            }
+            /* AN EMPTY LIST IS STILL A RECORD, which is the whole reason omission and emptiness are
+               different things: `never` has to be sayable, and leaving a subject out of a write
+               means "do not touch it". One byte -- the subject -- and no rules. */
+            if (val[0] == IOTDATA_NODE_TLV_CONFIG && vlen == IOTDATA_NODE_SETTINGS_REPORT_HEAD)
+                saw_config_empty = true;
+        }
+    }
+    ASSERT_EQ_INT(station, 0xF1B);
+    ASSERT_EQ_INT(records, 2);
+    ASSERT(saw_status);
+    ASSERT(saw_config_empty);
+
+    /* and it is APPLIED by the same walk a node uses, which is the end-to-end claim */
+    {
+        iotdata_node_settings_t s;
+        iotdata_node_settings_defaults(&s, 0x001);
+        ASSERT(iotdata_node_settings_apply(&s, out, n));
+        ASSERT_EQ_INT(iotdata_node_settings_station(&s), 0xF1B);
+        ASSERT_EQ_INT(iotdata_node_settings_rule_count(&s, IOTDATA_NODE_TLV_STATUS), 2);
+        ASSERT_EQ_INT(iotdata_node_settings_rule_count(&s, IOTDATA_NODE_TLV_CONFIG), 0); /* `never` took */
+        ASSERT(iotdata_node_settings_report_find(&s, IOTDATA_NODE_TLV_CONFIG) != NULL);  /* and is not the same as absent */
+        ASSERT(iotdata_node_settings_at_startup(&s, IOTDATA_NODE_TLV_VERSION));          /* a subject nobody named is untouched */
+    }
+
+    /* the refusals, each naming what was wrong rather than failing the frame */
+    {
+        cJSON *bad = cJSON_Parse("{\"set\":{\"nonesuch\":\"on-period:5m\"}}");
+        ASSERT(bad != NULL);
+        why = NULL;
+        ASSERT_EQ_INT(ctrl_settings_build(bad, out, sizeof(out), &why), 0u);
+        ASSERT(why != NULL && strstr(why, "reportable subject") != NULL);
+        cJSON_Delete(bad);
+
+        /* THE UNIT, over the air as much as in a file: a bare number is refused rather than assumed
+           to be minutes, which is the whole reason the unit is written at all. */
+        bad = cJSON_Parse("{\"set\":{\"status\":\"on-period:360\"}}");
+        ASSERT(bad != NULL);
+        why = NULL;
+        ASSERT_EQ_INT(ctrl_settings_build(bad, out, sizeof(out), &why), 0u);
+        ASSERT(why != NULL && strstr(why, "<n>m") != NULL);
+        cJSON_Delete(bad);
+
+        bad = cJSON_Parse("{\"set\":{\"station\":0}}");
+        ASSERT(bad != NULL);
+        why = NULL;
+        ASSERT_EQ_INT(ctrl_settings_build(bad, out, sizeof(out), &why), 0u);
+        ASSERT(why != NULL && strstr(why, "1..4094") != NULL);
+        cJSON_Delete(bad);
+    }
     return true;
 }
 
@@ -3993,6 +4193,9 @@ int main(void) {
     RUN_TEST(ctrl_multiple_targets);
     RUN_TEST(ctrl_staged_command_expires);
     RUN_TEST(manage_from_topic_is_keyed_by_station);
+    RUN_TEST(settings_set_builds_records);
+    RUN_TEST(settings_report_json_repeats_as_array);
+    RUN_TEST(node_schedule_drives_the_gateway);
     RUN_TEST(diagnostics_clock_is_monotonic_and_seeded);
 
     /* Every frame the suite built came from the pool, so every one must have come back. A leaked

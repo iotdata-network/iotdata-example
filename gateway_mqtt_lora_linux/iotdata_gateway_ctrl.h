@@ -26,6 +26,9 @@
    a config write is a CONFIG record stream, because a write is not a verb and does not need one. */
 #define CTRL_TAG_CONTROL        1
 #define CTRL_TAG_CONFIG         2
+/* A settings write is the third of them, and it is a SETTINGS kvr for the same reason a config write
+   is a CONFIG one: a write is not a verb. See iotdata_node_settings_apply(). */
+#define CTRL_TAG_SETTINGS       3
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
@@ -35,6 +38,8 @@ static const char *ctrl_tag_name(const uint8_t tag) {
         return "CONTROL";
     case CTRL_TAG_CONFIG:
         return "CONFIG";
+    case CTRL_TAG_SETTINGS:
+        return "SETTINGS";
     default:
         return "NONE";
     }
@@ -44,7 +49,14 @@ static const char *ctrl_tag_name(const uint8_t tag) {
 
 /* The TLV a tag travels as. */
 static uint8_t ctrl_tag_tlv(const uint8_t tag) {
-    return (tag == CTRL_TAG_CONFIG) ? (uint8_t)IOTDATA_NODE_TLV_CONFIG : (uint8_t)IOTDATA_NODE_TLV_CONTROL;
+    switch (tag) {
+    case CTRL_TAG_CONFIG:
+        return (uint8_t)IOTDATA_NODE_TLV_CONFIG;
+    case CTRL_TAG_SETTINGS:
+        return (uint8_t)IOTDATA_NODE_TLV_SETTINGS;
+    default:
+        return (uint8_t)IOTDATA_NODE_TLV_CONTROL;
+    }
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -215,6 +227,89 @@ static void ctrl_diag_dump(void) {
  *
  * Returns the bytes built, or 0 -- with `why` set to something an operator can act on.
  */
+/* A SETTINGS WRITE, built from JSON into the kvr a node applies.
+ *
+ * THE RULE LISTS TRAVEL AS TEXT AND ARE PARSED HERE, which is the opposite of what a config write
+ * does with its ids -- and the difference is the point. A config id has no grammar: the operator's
+ * client turns a name into a number and the gateway stays free of a name table it would have to
+ * keep in step with every firmware in the field. A rule list DOES have a grammar, and that grammar
+ * already exists once, in C, in iotdata_node_settings.h, where the config file and the device
+ * console both read it. A second copy in JavaScript is the drift this tree has already paid for
+ * once with the control vocabulary: `make check` in control/ exists because that table rotted on a
+ * rename. So the one parser parses, and the client sends the words.
+ *
+ * SUBJECTS BY NAME for the same reason -- iotdata_node_tlv_from_name() is generated off the type
+ * table, so a type added there is addressable without anyone editing this.
+ *
+ * Returns the bytes built, or 0 -- with `why` set to something an operator can act on.
+ */
+static size_t ctrl_settings_build(const cJSON *const root, uint8_t *const out, const size_t size, const char **const why) {
+    const cJSON *const set = cJSON_GetObjectItem(root, "set");
+    if (!cJSON_IsObject(set)) {
+        *why = "sett-set needs a \"set\" object, e.g. {\"station\":3867,\"status\":\"on-period:360m\"}";
+        return 0;
+    }
+    iotdata_kvr_t kv;
+    iotdata_kvr_init(&kv, out, size);
+    bool any = false;
+    const cJSON *e = NULL;
+    cJSON_ArrayForEach(e, set) {
+        if (e->string == NULL)
+            continue;
+        if (strcmp(e->string, "station") == 0) {
+            const long v = cJSON_IsNumber(e) ? (long)e->valuedouble : (cJSON_IsString(e) ? strtol(e->valuestring, NULL, 0) : -1);
+            if (v <= 0 || v > (long)IOTDATA_STATION_ASSIGNABLE_MAX) {
+                *why = "station must be 1..4094";
+                return 0;
+            }
+            iotdata_kvr_add_u16(&kv, IOTDATA_NODE_SETTINGS_STATION, (uint16_t)v);
+            any = true;
+            continue;
+        }
+        /* a subject's whole rule list, in the grammar the file and the console use */
+        const int subject = iotdata_node_tlv_from_name(e->string);
+        if (subject < 0) {
+            *why = "that is not a reportable subject, nor \"station\"";
+            return 0;
+        }
+        if (!cJSON_IsString(e) || e->valuestring == NULL) {
+            *why = "a subject's value is its rule list, as text";
+            return 0;
+        }
+        iotdata_node_settings_rule_t rules[IOTDATA_NODE_SETTINGS_RULES_MAX];
+        uint8_t n = 0;
+        if (!iotdata_node_settings_rules_parse(e->valuestring, rules, &n)) {
+            *why = "a rule is <trigger>[:<n>m][/<scope>[/<specific>]], comma-separated; `never` is a value";
+            return 0;
+        }
+        /* THE RECORD THE WIRE CARRIES, packed here rather than by settings_pack, because that packs
+           a whole block from a node's own table and this is a WRITE of one subject. The layout is
+           the one iotdata_node_settings_apply() walks: [subject][rule...], each rule RULE_SIZE. */
+        uint8_t rec[IOTDATA_NODE_SETTINGS_REPORT_HEAD + IOTDATA_NODE_SETTINGS_RULES_MAX * IOTDATA_NODE_SETTINGS_RULE_SIZE];
+        size_t at = 0;
+        rec[at++] = (uint8_t)subject;
+        for (uint8_t i = 0; i < n; i++) {
+            rec[at++] = rules[i].trigger;
+            iotdata_node_settings_put_u16(rec, at, rules[i].period_m), at += 2u;
+            iotdata_node_settings_put_u16(rec, at, rules[i].scope), at += 2u;
+            iotdata_node_settings_put_u16(rec, at, rules[i].specific), at += 2u;
+        }
+        /* AN EMPTY LIST IS STILL A RECORD, and that is the whole reason omission and emptiness are
+           different: `never` has to be sayable, and leaving the subject out says "do not touch it". */
+        iotdata_kvr_add(&kv, IOTDATA_NODE_SETTINGS_REPORT, rec, (uint8_t)at);
+        any = true;
+    }
+    if (!any) {
+        *why = "nothing to write";
+        return 0;
+    }
+    if (kv.overflow) {
+        *why = "the write would not fit one frame";
+        return 0;
+    }
+    return kv.len;
+}
+
 static size_t ctrl_config_build(const cJSON *const root, uint8_t *const out, const size_t size, const char **const why) {
     const cJSON *const set = cJSON_GetObjectItem(root, "set");
     if (!cJSON_IsArray(set) || cJSON_GetArraySize(set) == 0) {
@@ -283,6 +378,7 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
         const bool is_survey = (strcmp(cmd, "survey") == 0);
         const bool is_survey_cancel = (strcmp(cmd, "survey-cancel") == 0);
         const bool is_config_set = (strcmp(cmd, "conf-set") == 0);
+        const bool is_settings_set = (strcmp(cmd, "sett-set") == 0);
         const bool is_trace = (strcmp(cmd, "trace") == 0);
         if (is_trace) {
             /* leg defaults to UP, which is the common question ("how does this node reach me") and
@@ -364,10 +460,13 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                     st->stat_req_bad++;
                 }
             }
-        } else if (is_config_set) {
-            const char *why = "bad conf-set";
+        } else if (is_config_set || is_settings_set) {
+            /* THE SAME STAGING FOR BOTH, because a write is a write: build the payload, address it,
+               queue it, and let the drain put it in the TLV the tag names. The two differ only in
+               which builder runs and which TLV it travels as. */
+            const char *why = is_settings_set ? "bad sett-set" : "bad conf-set";
             uint8_t built[CTRL_PAYLOAD_CONFIG_MAX];
-            const size_t n = ctrl_config_build(root, built, sizeof(built), &why);
+            const size_t n = is_settings_set ? ctrl_settings_build(root, built, sizeof(built), &why) : ctrl_config_build(root, built, sizeof(built), &why);
             uint16_t target = IOTDATA_STATION_BROADCAST;
             const cJSON *const jt = cJSON_GetObjectItem(root, "target");
             if (cJSON_IsString(jt) && jt->valuestring)
@@ -385,8 +484,8 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                     st->stat_req_bad++;
                 } else {
                     (void)buffer_write(st->pool, h, built, (uint16_t)n);
-                    if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, CTRL_TAG_CONFIG, target))
-                        PRINTF_INFO("ctrl: conf-set target=%03" PRIX16 " -> %zu byte config\n", target, n);
+                    if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, is_settings_set ? CTRL_TAG_SETTINGS : CTRL_TAG_CONFIG, target))
+                        PRINTF_INFO("ctrl: %s target=%03" PRIX16 " -> %zu byte %s\n", cmd, target, n, is_settings_set ? "settings" : "config");
                     else {
                         ctrl_respond_error(st, cmd, "busy: nothing staged");
                         st->stat_req_bad++;

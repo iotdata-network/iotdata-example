@@ -112,6 +112,17 @@
 
 #define IOTDATA_NODE_DIAGNOSTICS_FLUSH BLACKBOX_FLUSH_BATCH_TIME
 #define IOTDATA_NODE_STATE_BLOCKS_MAX  (2 * IOTDATA_NODE_CONFIG_SIMULATOR_SENSORS_MAX + 4) /* two blocks per simulated sensor + boards own */
+/* AND THE BYTES, which were left at the 512 default while the blocks were raised -- so this board
+   persisted NOTHING. A simulator is a fleet in one box: it attaches a settings block AND a sequence
+   block per simulated station, and a settings block is the biggest thing in the store. Eight live
+   stations already came to ~1.3KB against that 512, at which point iotdata_node_state_flush()
+   correctly refuses to write a partial image, counts it in stat_failed, and returns false -- and
+   nothing anywhere reads stat_failed, so the only symptom was settings and sequence numbers quietly
+   not surviving a restart.
+   Dimensioned per POTENTIAL station, as the blocks are, so the two cannot disagree: a settings block
+   is ~300 bytes once the report table carries rules, a sequence block is 10, each costs an 8-byte
+   record header, and 512 covers the board's own blocks plus the image header. */
+#define IOTDATA_NODE_STATE_BYTES_MAX   (IOTDATA_NODE_CONFIG_SIMULATOR_SENSORS_MAX * (320 + 24) + 512)
 #include "iotdata_node_platform.h"
 static void _node_diagnostics_emit(const char *const line) {
     ESP_LOGI("app", "%s", line); // XXX
@@ -529,6 +540,16 @@ bool app_init(void) {
        engine keeping a counter at all is the remaining wart -- properly it would be handed the
        sequence per packet, which means changing iotsim's encode signature. */
     const bool restored = iotdata_node_state_load(&s_state);
+    {
+        /* THE BOARD THIS MATTERS MOST ON. A simulator attaches a settings block and a sequence block
+           per simulated station, so it is the one node whose store can outgrow its ceiling -- and it
+           did, silently, for every station it carried. Asked here because every block is in and
+           nothing has been written yet. */
+        char sbuf[IOTDATA_NODE_STATE_STR_MAX + 1];
+        ESP_LOGI(__tag_app, "state: %s, %s", restored ? "restored" : "defaulted", iotdata_node_state_str(&s_state, sbuf, sizeof(sbuf)));
+        if (!iotdata_node_state_fits(&s_state))
+            ESP_LOGE(__tag_app, "state: the registered blocks do not fit -- NOTHING will persist");
+    }
     for (int i = 0; i < SIM_SENSORS; i++) {
         iotsim_sensor_sequence_set(&g_sim, i, iotdata_node_sequence(&s_nodes[i]));
         if (iotdata_node_station_restore(&s_nodes[i], &s_settings[i]))

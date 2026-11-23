@@ -1,4 +1,6 @@
-simulator
+# the binaries carry the machine that can run them -- see target-linux.mk
+simulator-*
+simulator_test-*
 iotdata_config.*.h
 *.o
 *.d

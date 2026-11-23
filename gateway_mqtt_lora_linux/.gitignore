@@ -1,6 +1,8 @@
-iotdata_gateway
+# THE BINARIES CARRY THE MACHINE that can run them: /opt is mounted on the aarch64 target boxes
+# too, and the gateway has to be built on its own, so one tree holds more than one architecture's.
+iotdata_gateway-*
+iotdata_gateway_test-*
 iotdata_gateway.*.cfg
-iotdata_gateway_test
 node_modules
 package-lock.json
 iotdata_config.*.h

@@ -185,6 +185,17 @@ const COMMANDS = {
     'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope', scopes: 'node | mesh | stations | filters | peers | content | all, comma-separated   (default: node,mesh)' },
     'conf': { summary: "request CONFIG — the device's own settable values" },
     'conf-set': { summary: 'write one or more config values', takes: 'config', config: '<id>:<type>=<value> ...   e.g. 0x051:u8=20 0x042:u32=300000' },
+    'sett': { summary: 'request SETTINGS — the station id and the reporting schedule' },
+    'sett-set': {
+        summary: 'write the station id, or a subject\'s whole reporting rule list',
+        takes: 'settings',
+        settings:
+            'station=<id> | <subject>=<rules> ...   e.g. station=0xF1B status=on-period:360m,on-change:1m/0x0001\n' +
+            '                        a rule is <trigger>[:<n>m][/<scope>[/<specific>]], comma-separated; `never` is a value\n' +
+            '                        triggers: at-startup, on-period, on-change, on-event\n' +
+            '                        subjects: receive, version, variant, control, status, config, diagnostics, content, settings\n' +
+            '                        A LIST IS AN ASSIGNMENT, NOT A PATCH: a list that omits a rule removes it.',
+    },
     'diag': { summary: 'request DIAGNOSTICS — diagnostic operations and recordings' },
     'cont': { summary: 'request CONTENT — tbd' },
     'reports': { summary: 'request every report the node can produce, in type order' },
@@ -326,6 +337,36 @@ function parseConfigAssignments(args) {
     });
 }
 
+/* A SETTINGS WRITE: `station=<id>` and `<subject>=<rule list>`, passed through as words.
+ *
+ * NOT PARSED HERE, and that is the opposite of what conf-set does with its ids. A config id has no
+ * grammar -- a name becomes a number in the client, which is what keeps the gateway free of a name
+ * table it would have to keep in step with every firmware in the field. A RULE LIST DOES have a
+ * grammar, and that grammar already exists once, in C, where the config file and the device console
+ * both read it. A second copy here is exactly the drift `make check` in this directory exists to
+ * catch: the control vocabulary rotted on a rename once already. So the words travel and the one
+ * parser parses them -- and a refusal comes back naming what was wrong, from the code that knows.
+ */
+function parseSettingsAssignments(args) {
+    if (args.length === 0) throw new Error('sett-set: needs at least one <station|subject>=<value>');
+    const set = {};
+    for (const a of args) {
+        const eq = a.indexOf('=');
+        if (eq <= 0 || eq === a.length - 1) throw new Error(`sett-set: '${a}' is not <station|subject>=<value>, e.g. status=on-period:360m`);
+        const key = a.slice(0, eq);
+        const value = a.slice(eq + 1);
+        if (set[key] !== undefined) throw new Error(`sett-set: '${key}' given twice`);
+        /* the station is the one numeric field, and it is numeric on the wire: sent as a number so
+           the gateway does not have to guess whether "0xF1B" is a station or a rule list */
+        if (key === 'station') {
+            const n = Number.parseInt(value, value.toLowerCase().startsWith('0x') ? 16 : 10);
+            if (!Number.isInteger(n) || n < 1 || n > 4094) throw new Error(`sett-set: station '${value}' is not 1..4094`);
+            set[key] = n;
+        } else set[key] = value;
+    }
+    return set;
+}
+
 function buildRequest(name, args) {
     if (name === 'raw') {
         if (args[0] === undefined) throw new Error('raw: needs a JSON request, e.g. raw \'{"cmd":"stat"}\'');
@@ -352,7 +393,8 @@ function buildRequest(name, args) {
         return word;
     };
     const req = { cmd: name, target: opts.target };
-    if (spec.takes === 'station') req.station = parseStation(args[0]);
+    if (spec.takes === 'settings') req.set = parseSettingsAssignments(args);
+    else if (spec.takes === 'station') req.station = parseStation(args[0]);
     else if (spec.takes === 'station+action') {
         req.station = parseStation(args[0]);
         if (args[1] !== undefined) req.action = args[1];
@@ -437,6 +479,7 @@ function usage() {
         if (c.takes === 'station') display.log(`  ${pad}   takes <station>`);
         if (c.takes === 'station+action') display.log(`  ${pad}   takes <station> <action>`);
         if (c.takes === 'config') display.log(`  ${pad}   takes ${c.config}`);
+        if (c.takes === 'settings') display.log(`  ${pad}   takes ${c.settings}`);
         if (c.takes === 'stations') display.log(`  ${pad}   takes ${c.stations}`);
         if (c.takes === 'id') display.log(`  ${pad}   takes ${c.ids}`);
         if (c.takes === 'content') display.log(`  ${pad}   takes ${c.contents}`);

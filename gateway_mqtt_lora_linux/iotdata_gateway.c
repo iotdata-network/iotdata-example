@@ -301,7 +301,14 @@ static void gateway_state_begin(store_state_t *state, const store_conf_t *conf) 
 static void gateway_state_restore(store_state_t *state) {
     if (state->opened) {
         const bool restored = iotdata_node_state_load(&state->node);
-        PRINTF_INFO("state: %u block(s), %s\n", (unsigned)state->node.count, restored ? "restored" : "defaulted");
+        char sbuf[IOTDATA_NODE_STATE_STR_MAX + 1];
+        PRINTF_INFO("state: %s, %s\n", restored ? "restored" : "defaulted", iotdata_node_state_str(&state->node, sbuf, sizeof(sbuf)));
+        /* ASKED ONCE, HERE, because this is the moment it can be answered: every block is in (the
+           store forbids registering after the load) and nothing has been written yet. A store whose
+           blocks do not fit never persists anything, and the write path can only say so later, by
+           refusing -- which is a silence. */
+        if (!iotdata_node_state_fits(&state->node))
+            PRINTF_ERROR("state: the registered blocks do not fit -- NOTHING will persist\n");
     }
 }
 

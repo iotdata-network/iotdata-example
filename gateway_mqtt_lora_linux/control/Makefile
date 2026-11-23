@@ -22,12 +22,13 @@ check: $(SCRIPT)
 
 # Every command this script offers must exist in iotdata_node_control.h, because THAT is what the
 # gateway resolves a `cmd` against -- a name only this side knows travels over MQTT and comes back
-# "unknown command". Four names are local by design: `raw` never leaves this script, and conf-set,
-# survey and survey-cancel are handled in the gateway's own ctrl_from_message rather than through
-# the control table. The header is absent in an installed copy, so a missing one skips the check
+# "unknown command". Five names are local by design: `raw` never leaves this script; conf-set and
+# sett-set are WRITES rather than verbs, so they travel as a CONFIG or SETTINGS TLV and not as a
+# command (see ctrl_settings_build); and survey and survey-cancel are handled in the gateway's own
+# ctrl_from_message rather than through the control table. The header is absent in an installed copy, so a missing one skips the check
 # rather than failing it.
 VOCABULARY=../../../iotdata-platform/include/iotdata_node_control.h
-VOCABULARY_LOCAL=conf-set survey survey-cancel raw
+VOCABULARY_LOCAL=conf-set sett-set survey survey-cancel raw
 # BOTH DIRECTIONS, because only one of them was ever checked. A verb here that the node dropped is a
 # rename rotting, which this always caught. A verb the NODE has and this does not is a command that
 # can be typed at a console and never sent over MQTT -- which is how content-ota and rollback were

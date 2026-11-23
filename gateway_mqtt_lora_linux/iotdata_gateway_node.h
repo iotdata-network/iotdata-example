@@ -33,12 +33,11 @@ typedef bool (*node_table_row_handler_t)(uint8_t entry, uint8_t index, uint8_t *
 typedef struct {
     iotdata_node_t *inode;
 
-    /* CONFIG: reporting cadence, indexed by TLV type. 0 = do not send periodically. */
-    uint16_t period_s[IOTDATA_NODE_TLV_SYSTEM_COUNT];
-    uint32_t period_last_ms[IOTDATA_NODE_TLV_SYSTEM_COUNT]; /* ticks, as relay_node.h keeps them */
-    bool period_primed[IOTDATA_NODE_TLV_SYSTEM_COUNT];      /* a tick of 0 is a real time, so the sentinel is its own flag */
-    uint16_t startup;                                       /* bit N = emit type N once when we come up */
-    bool startup_done;
+    /* WHEN ANYTHING IS REPORTED is not kept here any more: the schedule lives in the settings block
+       and is driven by iotdata_node_schedule_* over the inode. This struct held a parallel copy of
+       it -- a cadence array, a stamp array, a primed array and a startup bitmap -- which answered
+       the same question a second time and could answer it differently. */
+    bool schedule_begun;
 
     /* what we report ON: borrowed, not owned */
     const iotdata_node_version_caps_t *caps;
@@ -92,20 +91,11 @@ typedef struct {
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-/* WHO OWNS THE SCHEDULE -- settings when there are settings, the struct's own fields when there are
-   not, and never a merge of the two. Settings are seeded dense, so a subject always has a record
-   and there is nothing for the struct's copy to fill in; a record saying "never" means never.
-   (The relay says exactly this in relay_node.h. The two nodes are separate modules by history, and
-   the point of stating it identically is that the cadence cannot differ by accident.) */
-static inline bool node_at_startup(const node_state_t *const st, const uint8_t type) {
-    return st->settings ? iotdata_node_settings_at_startup(st->settings, type) : ((st->startup >> type) & 1u) != 0u;
-}
-
-// -----------------------------------------------------------------------------------------------------------------------------------------
-
-static inline uint16_t node_period_s(const node_state_t *const st, const uint8_t type) {
-    return st->settings ? iotdata_node_settings_period_s(st->settings, type) : st->period_s[type];
-}
+/* WHO OWNS THE SCHEDULE: the settings block, and nothing else. There is no fallback to a cadence
+   compiled in here, because there was no case for one -- settings are seeded dense, so a subject
+   always has a record and a record with no rule means never. Two answers to "when" is how the
+   cadence came to differ by accident between a gateway and a relay saying the same doctrine in two
+   files. See THE SCHEDULER in iotdata_node_runtime.h, which is now the only one. */
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -170,6 +160,10 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
         };
         if (st->status_mesh)
             st->status_mesh(&s.mesh);
+        /* THE PERSISTENCE HEALTH, from the same mapper the runtime's own builder uses rather than
+           from a second copy of the rule -- this is one of the three status builders X1 is about,
+           and the one fact they must not disagree on is whether this node can keep anything. */
+        s.has_persist = _iotdata_node_persist_status(st->state, &s.persist);
         if (iotdata_node_status_pack(&kv, &s, scope) < 0)
             return -1;
     }
@@ -215,7 +209,8 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
 
 /* A node's own settings are PROPRIETARY keys, and this device has none to state -- so the report is
    an EMPTY kvr, which is an answer. The reporting cadence that used to live here is protocol
-   configuration and is now the trigger record, carried by control(<subject>, set-trigger). */
+   configuration and is now SETTINGS' own REPORT key, one per subject, carrying that subject's rule
+   list. (It said `control(<subject>, set-trigger)` here too, one generation behind the code.) */
 /* The device's own configuration, as the [id|type][value] record stream the store and the wire
    share -- NOT kvr, because a config id is 12 bits and a kvr key is 8. Nothing is attached yet, so
    this reports EMPTY: the gateway's own settings still live in its .cfg file. An empty report is an
@@ -490,25 +485,37 @@ static void node_json_kvr(node_state_t *st, cJSON *obj, const uint8_t type, cons
                 cJSON_AddNumberToObject(obj, name, (double)iotdata_kvr_u32(val, vlen, 0));
             else if (vlen == 0)
                 cJSON_AddBoolToObject(obj, name, true); /* a flag: present, no value */
-            else if (!node_json_value_is_text(val, vlen)) {
+            else {
+                /* NOT COPIED INTO THE RECORD BUFFER: hex of a maximum-length value is 510
+                   characters and that buffer is a blackbox LINE. Each rendering keeps its own. */
                 char hex[2 * IOTDATA_TLV_LENGTH_MAX + 1]; // XXX
-                size_t h = 0;
-                for (uint8_t i = 0; i < vlen && h + 2 < sizeof(hex); i++)
-                    h += (size_t)snprintf(hex + h, sizeof(hex) - h, "%02X", val[i]);
-                cJSON_AddStringToObject(obj, name, hex);
-            } else {
-                (void)iotdata_kvr_str(val, vlen, st->_buffer_blackbox_rec, sizeof(st->_buffer_blackbox_rec));
+                const char *text;
+                if (!node_json_value_is_text(val, vlen)) {
+                    size_t h = 0;
+                    for (uint8_t i = 0; i < vlen && h + 2 < sizeof(hex); i++)
+                        h += (size_t)snprintf(hex + h, sizeof(hex) - h, "%02X", val[i]);
+                    text = hex;
+                } else {
+                    (void)iotdata_kvr_str(val, vlen, st->_buffer_blackbox_rec, sizeof(st->_buffer_blackbox_rec));
+                    text = st->_buffer_blackbox_rec;
+                }
+                /* A REPEATED KEY BECOMES AN ARRAY, and that applies to a RAW value as much as to a
+                   text one -- which it did not, and SETTINGS is where it showed: one report record
+                   per subject, five of them under one name, and a JSON reader keeps one. The old
+                   code collected only the text branch because diagnostics records were the only
+                   repeated key there was. A repeated key is a property of the KEY, not of how its
+                   value happens to render. */
                 cJSON *existing = cJSON_GetObjectItem(obj, name);
                 if (!existing)
-                    cJSON_AddStringToObject(obj, name, st->_buffer_blackbox_rec);
-                else { /* repeated key (e.g. several diagnostics records): collect into an array */
+                    cJSON_AddStringToObject(obj, name, text);
+                else {
                     if (!cJSON_IsArray(existing)) {
                         cJSON *arr = cJSON_CreateArray();
                         cJSON_AddItemToArray(arr, cJSON_CreateString(cJSON_GetStringValue(existing)));
                         cJSON_ReplaceItemInObject(obj, name, arr);
                         existing = arr;
                     }
-                    cJSON_AddItemToArray(existing, cJSON_CreateString(st->_buffer_blackbox_rec));
+                    cJSON_AddItemToArray(existing, cJSON_CreateString(text));
                 }
             }
         }
@@ -571,7 +578,40 @@ static bool node_report(node_state_t *st, const uint8_t type) {
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
+
+/* HOW THE SCHEDULER EMITS, which is the one thing it cannot know: a gateway's reports are built by
+   node_build() above and published to MQTT, not by the runtime's own dispatch over an
+   iotdata_node_t. See iotdata_node_schedule_report_fn. Returns whether a frame actually went,
+   because a refused one must leave the rule owed. */
+static bool node_schedule_report(void *const ctx, const uint8_t subject, const uint8_t scope, const uint32_t now_ms) {
+    (void)now_ms; /* a gateway's report goes to a broker: nothing on this path is paced by the air */
+    return node_report_scoped((node_state_t *)ctx, subject, scope);
+}
+
 // -----------------------------------------------------------------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------------------------------------------------------------
+
+/* A SETTINGS WRITE, FROM WHEREVER IT CAME. A write is not a verb, so nothing carries it: the TLV
+   IS the write. Apply, persist NOW rather than on the tick -- a station id that is only in RAM is
+   one a power cut takes back -- then answer with what is TRUE, which is the whole error channel: a
+   value that did not take is simply not in the reply.
+ *
+ * ONE FUNCTION, because there are two ways in and they must not drift. Over the air is one; the
+   other is the control channel addressed to the GATEWAY'S OWN STATION, which did not work at all --
+   `node_on_mqtt` answered CONTROL and CONFIG for itself and dropped SETTINGS on the floor, so the
+   one node whose channel cannot lose a frame was the one node whose schedule could not be set.
+   `source` is for the log, since which way it arrived is the first thing to know. */
+static void node_settings_write(node_state_t *const st, const uint8_t *const kvbuf, const size_t kvlen, const char *const source) {
+    st->stat_commands++;
+    PRINTF_INFO("node: SETTINGS write %s (%u byte(s))\n", source, (unsigned)kvlen);
+    if (st->settings && iotdata_node_settings_apply(st->settings, kvbuf, kvlen)) {
+        (void)iotdata_node_settings_commit(st->settings, st->state);
+        /* a written station takes effect NOW, so the reply goes out as who we have become rather
+           than as who we were */
+        (void)iotdata_node_station_adopt(st->inode, iotdata_node_settings_station(st->settings));
+    }
+    (void)node_report(st, IOTDATA_NODE_TLV_SETTINGS);
+}
 
 static void node_process_control(node_state_t *st, const uint8_t *kvbuf, const size_t kvlen) {
     size_t cur = 0;
@@ -748,19 +788,8 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
                         st->content(t->raw, t->length, hw_time_ms());
                         ok = true;
                     } else if (t->format == IOTDATA_TLV_FMT_RAW && t->type == IOTDATA_NODE_TLV_SETTINGS) {
-                        /* A SETTINGS TLV arriving IS the write: a write is not a verb, so nothing
-                        carries it. Apply, persist NOW rather than on the tick, then answer with
-                        what is true -- a value that did not take is simply not in the reply. */
                         st->stat_rx++;
-                        st->stat_commands++;
-                        PRINTF_INFO("node: SETTINGS write over the air (%u byte(s))\n", (unsigned)t->length);
-                        if (st->settings && iotdata_node_settings_apply(st->settings, t->raw, t->length)) {
-                            (void)iotdata_node_settings_commit(st->settings, st->state);
-                            /* a written station takes effect NOW, so the reply goes out as who we
-                            have become rather than as who we were */
-                            (void)iotdata_node_station_adopt(st->inode, iotdata_node_settings_station(st->settings));
-                        }
-                        (void)node_report(st, IOTDATA_NODE_TLV_SETTINGS);
+                        node_settings_write(st, t->raw, t->length, "over the air");
                         ok = true;
                     }
                 }
@@ -782,10 +811,14 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-/* A staged payload on its way out. `tlv` is what the queue tagged it as: a CONTROL command, which
-   the gateway may also be the subject of, or a CONFIG write, which it relays. It does not yet apply
-   one to ITSELF -- its own configuration is still the .cfg file, and answering as though it had
-   would report something that did not happen. */
+/* A staged payload on its way out, and possibly also for US. `tlv` is what the queue tagged it as:
+   a CONTROL command, a CONFIG write or a SETTINGS write.
+ *
+ * ITS OWN CONFIG IT STILL ONLY RELAYS -- that table is the .cfg file, and answering as though a
+   write had landed would report something that did not happen. ITS OWN SETTINGS IT APPLIES, because
+   those are a state block it keeps like any other node, and because a command addressed to the
+   gateway's own station is the one channel in the lab that cannot drop a frame: it is where a
+   functional claim about the protocol gets made without a radio in the way. */
 static void node_on_mqtt(node_state_t *const st, const uint8_t *kvbuf, const size_t kvlen, const uint16_t target, const uint8_t tlv) {
     if (node_addressed_to_us(st, target)) {
         st->stat_rx++;
@@ -796,7 +829,11 @@ static void node_on_mqtt(node_state_t *const st, const uint8_t *kvbuf, const siz
             if (st->config_apply)
                 (void)st->config_apply(kvbuf, kvlen, NULL);
             (void)node_report(st, IOTDATA_NODE_TLV_CONFIG);
-        }
+        } else if (tlv == IOTDATA_NODE_TLV_SETTINGS)
+            /* THE PROTOCOL'S OWN SETTINGS IT DOES APPLY TO ITSELF, unlike its CONFIG above: those
+               still live in the .cfg file, but the reporting schedule is a state block this node
+               keeps exactly as any other node does. */
+            node_settings_write(st, kvbuf, kvlen, "from the control channel");
     }
     if (target != iotdata_node_station(st->inode))
         (void)node_send_down(st, kvbuf, kvlen, target, tlv);
@@ -818,26 +855,36 @@ static void node_tick(node_state_t *const st, const uint32_t now_ms) {
     const int stale = iotdata_node_down_tick(&st->down, now_ms);
     if (stale > 0)
         PRINTF_INFO("node: %d held command(s) expired unclaimed (ttl=%" PRIu32 "s)\n", stale, iotdata_node_down_ttl_ms(&st->down) / 1000u);
-    if (!st->startup_done) {
-        st->startup_done = true;
-        /* bit N selects type N: the mapping table this replaces said the same thing in six entries
-           that could drift from the numbering they mirrored. */
-        for (uint8_t t = 0; t < IOTDATA_NODE_TLV_SYSTEM_COUNT; t++)
-            if (iotdata_node_tlv_is_reportable(t) && node_at_startup(st, t))
-                (void)node_report(st, t);
+    /* ARMED ON THE FIRST PASS AND NOT AT ATTACH, so the schedule starts from the loop's own clock --
+       the rule this tree states everywhere about now_ms, and the reason the startup burst used to
+       be a flag tested right here. */
+    if (!st->schedule_begun) {
+        st->schedule_begun = true;
+        /* AND WHATEVER STARTUP WROTE IS ALREADY IN WHAT WE ARE ABOUT TO ARM. The config file's
+           `node-report-*` rows are settings writes, so by the time the first tick runs the dirty
+           mask names every subject the operator configured -- and begin() is about to reset all of
+           their timing anyway. Taken and discarded: otherwise the arm is immediately undone by the
+           reset below, which cleared the AT_STARTUP pending bit begin() had just set, and the
+           node announced nothing. Found by the gateway's own suite the moment the mask existed. */
+        (void)iotdata_node_settings_dirty_take();
+        iotdata_node_schedule_begin(st->inode, now_ms, (uint32_t)st->start_time);
     }
-    for (uint8_t type = 1; type < (uint8_t)(sizeof(st->period_s) / sizeof(st->period_s[0])); type++) {
-        const uint16_t period_s = node_period_s(st, type);
-        if (period_s != 0) {
-            if (!st->period_primed[type]) {
-                st->period_primed[type] = true;
-                st->period_last_ms[type] = now_ms; /* prime: first report after one full interval */
-            } else if ((now_ms - st->period_last_ms[type]) >= (uint32_t)period_s * 1000u) {
-                st->period_last_ms[type] = now_ms;
-                (void)node_report(st, type);
-            }
+    /* SETTINGS REPORTS ITS OWN CHANGES: the module keeps the flag, this turns it into one
+       notification with the pass's clock, and SETTINGS' own ON_CHANGE rule decides whether and when
+       anything goes. A write from the console, from a `node-` config key or off the air all land
+       here, because all three go through the settings module. */
+    {
+        /* THE SUBJECTS A WRITE TOUCHED, which the scheduler needs before the notification: their
+           rules are new instructions and must not inherit the previous occupants' clocks. */
+        const uint32_t moved = iotdata_node_settings_dirty_take();
+        if (moved != 0u) {
+            iotdata_node_schedule_rules_changed(st->inode, moved, now_ms);
+            iotdata_node_schedule_changed(st->inode, IOTDATA_NODE_TLV_SETTINGS, 0, now_ms);
         }
     }
+    /* and the one STATUS fact that is a threshold rather than a running number */
+    iotdata_node_status_persist_tick(st->inode, st->state, now_ms);
+    (void)iotdata_node_schedule_tick(st->inode, now_ms);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -854,6 +901,9 @@ static void node_settings_attach(node_state_t *st, iotdata_node_settings_t *sett
     if (st) {
         st->settings = settings;
         st->state = state;
+        /* WHOSE RULES AND WHOSE EMITTER. The gateway never calls iotdata_node_attach(), so the
+           scheduler cannot reach either through the node's params: it is told, here, once. */
+        iotdata_node_schedule_attach(st->inode, settings, node_schedule_report, st);
     }
 }
 
@@ -874,10 +924,6 @@ static bool node_begin(node_state_t *st, iotdata_node_t *const inode, const iotd
     st->control_actions_count = control_actions_count;
     st->start_time = hw_clock();
     iotdata_node_down_init(&st->down, pool);
-    if (st->startup == 0)
-        st->startup = IOTDATA_NODE_SETTINGS_DEFAULT_STARTUP;
-    if (st->period_s[IOTDATA_NODE_TLV_STATUS] == 0)
-        st->period_s[IOTDATA_NODE_TLV_STATUS] = (uint16_t)IOTDATA_NODE_SETTINGS_DEFAULT_PERIOD_STATUS_S;
     snprintf(st->topic_from, sizeof(st->topic_from), "%s" IOTDATA_NODE_MQTT_MANAGE_TOPIC_FROM, topic_prefix);
     PRINTF_INFO("node: station=%03" PRIX16 ", responses on %s/<station>\n", iotdata_node_station(st->inode), st->topic_from);
     return true;
