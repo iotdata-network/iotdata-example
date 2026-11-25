@@ -2174,9 +2174,9 @@ static int build_report(uint8_t *out, size_t size, uint16_t station, uint16_t se
    zero -- "I accept nothing" -- so a holder correctly delivers nothing and the frame looks like a
    code fault. `delay_s` is what lets a test have a station that is KNOWN and not listening yet,
    which is the only way to reach the held path from outside. */
-static int build_advert(uint8_t *out, size_t size, uint16_t station, uint16_t sequence, uint16_t duration_s, uint32_t delay_s) {
+static int build_advert(uint8_t *out, size_t size, uint16_t station, uint16_t sequence, uint16_t duration_s, uint32_t delay_s, uint16_t kinds) {
     uint8_t kv[16];
-    const size_t kvlen = iotdata_node_receive_build(kv, sizeof(kv), duration_s, 0u /* no types: anything */, delay_s);
+    const size_t kvlen = iotdata_node_receive_build(kv, sizeof(kv), duration_s, 0u /* no types: anything */, kinds, delay_s);
     iotdata_encoder_t enc;
     size_t len = 0;
     if (iotdata_encode_begin(&enc, out, size, 0, station, sequence) != IOTDATA_OK)
@@ -2309,7 +2309,7 @@ static bool test_mesh_node_table_report(void) {
     netw_note_beacon(&ps.network, 0x05BF, IOTDATA_MESH_FLAG_ACCEPTING, 1, 7, 0x0001, -61, hw_time_ms());
     ASSERT(ctrl_from_iotdata(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE, (const uint8_t[]){ 0x0A, 0xF9, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK }, IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE, NULL));
 
-    ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_STATIONS_ENTRY), 3);   /* two sensors AND the relay we hear beacon from */
+    ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY), 3);   /* two sensors AND the relay we hear beacon from */
     ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY), 1); /* of those three, one has beaconed */
     ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_FILTERS_ENTRY), 1);
 
@@ -2350,7 +2350,7 @@ static bool test_mesh_node_table_walks_peers_densely(void) {
     netw_note_beacon(&ps.network, 0x0501, IOTDATA_MESH_FLAG_ACCEPTING, 1, 1, 0x0001, -70, hw_time_ms());
     netw_note_receive(&ps.network, 0x0502, 4, 1, NETW_PATH_DIRECT, true, -60, 0, hw_time_ms()); /* a sensor BETWEEN them in id order */
     netw_note_beacon(&ps.network, 0x0503, 0, 1, 1, 0x0001, -75, hw_time_ms());
-    ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_STATIONS_ENTRY), 3);
+    ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY), 3);
     ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY), 2);
 
     uint8_t row[IOTDATA_NODE_STATUS_ENTRY_MAX];
@@ -2360,7 +2360,7 @@ static bool test_mesh_node_table_walks_peers_densely(void) {
     ASSERT_EQ_INT(iotdata_node_entry_get_u16(row, 0), 0x0503); /* the sensor between them is not a peer */
     ASSERT(!exec_node_table_row(IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY, 2, row));
     /* and the station table still walks ALL three, the sensor included */
-    ASSERT(exec_node_table_row(IOTDATA_NODE_STATUS_STATIONS_ENTRY, 1, row));
+    ASSERT(exec_node_table_row(IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY, 1, row));
     ASSERT_EQ_INT(iotdata_node_entry_get_u16(row, 0), 0x0502);
     g_exec = NULL;
     return true;
@@ -2420,8 +2420,15 @@ static bool test_settings_report_json_repeats_as_array(void) {
     cJSON *const rep = cJSON_GetObjectItem(root, "report");
     ASSERT(rep != NULL && cJSON_IsArray(rep));
     ASSERT_EQ_INT(cJSON_GetArraySize(rep), 3); /* all three, which is the whole point */
-    ASSERT(strcmp(cJSON_GetStringValue(cJSON_GetArrayItem(rep, 0)), "0002016800050000") == 0);
-    ASSERT(strcmp(cJSON_GetStringValue(cJSON_GetArrayItem(rep, 2)), "0503000000000000") == 0);
+    /* AND EACH ONE DECODED, not hexed (U6): these used to be "0002016800050000" and the door was
+       write-only for the one subject whose point is being read before it is written. The text is the
+       protocol's own grammar, so a manager can paste what it reads into sett-set unchanged. */
+    cJSON *const r0j = cJSON_GetArrayItem(rep, 0);
+    ASSERT(strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(r0j, "subject")), "receive") == 0);
+    ASSERT(strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(r0j, "rules")), "on-period:360m/5") == 0);
+    cJSON *const r2j = cJSON_GetArrayItem(rep, 2);
+    ASSERT(strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(r2j, "subject")), "config") == 0);
+    ASSERT(strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(r2j, "rules")), "on-change") == 0);
     cJSON_Delete(root);
     return true;
 }
@@ -2462,7 +2469,9 @@ static bool test_table_report_json(void) {
 
     /* the whole table's count, and a row decoded into named fields */
     ASSERT(strstr(out, "\"mesh_peers_count\":1") != NULL);
-    ASSERT(strstr(out, "\"peers\":[") != NULL);
+    /* THE GROUP IS SPELLED AS THE SCOPE WORD (S1): it was "peers" against a scope word of the same
+       name meaning the OTHER table, which is the defect S1 named. */
+    ASSERT(strstr(out, "\"mesh-peers\":[") != NULL);
     /* NUMERIC IN JSON, hex only where a person reads it (topics, log lines, the console): a
        document a program parses should not make it parse a base too. 0xF1B == 3867, 0x001 == 1. */
     ASSERT(strstr(out, "\"station\":3867") != NULL);
@@ -2482,9 +2491,181 @@ static bool test_table_report_json(void) {
     cJSON *const d2 = cJSON_AddObjectToObject(r2, "data");
     node_json_kvr(NULL, d2, IOTDATA_NODE_TLV_STATUS, kv, b.len);
     char *const o2 = cJSON_PrintUnformatted(r2);
-    ASSERT(strstr(o2, "\"peers\":[]") != NULL);
+    ASSERT(strstr(o2, "\"mesh-peers\":[]") != NULL);
     free(o2);
     cJSON_Delete(r2);
+    return true;
+}
+
+/* THE CONTENT VOLUME, which is what STATUS carries since the per-object table went (§15 step 4).
+ * A GROUP OF SCALARS, so the generic kvr renderer does the work and all this needs is a NAME per
+ * key -- which is the thing that goes missing when a key is added, and the thing a gateway cannot
+ * render without. The retired table is asserted too: its keys must come back as UNKNOWN rather
+ * than as whatever took the numbers, because a node that has not been reflashed still sends them.
+ */
+static bool test_content_volume_json(void) {
+    uint8_t kv[128];
+    iotdata_kvr_t b;
+    iotdata_kvr_init(&b, kv, sizeof(kv));
+    const iotdata_node_status_t s = { .content = { .present = true,
+                                                   .objects = 3u,
+                                                   .complete = 2u,
+                                                   .manifests = 2u,
+                                                   .bytes_held = 512u,
+                                                   .chunks_held = 16u,
+                                                   .chunks_wanted = 30u,
+                                                   .idle_avg_s = 7u,
+                                                   .space_free_bytes = 65536u,
+                                                   .has_space = true,
+                                                   .persistent = true } };
+    ASSERT(iotdata_node_status_pack(&b, &s, IOTDATA_NODE_STATUS_SCOPE_CONTENT) > 0);
+
+    cJSON *const root = cJSON_CreateObject();
+    ASSERT(root != NULL);
+    node_json_kvr(NULL, root, IOTDATA_NODE_TLV_STATUS, kv, b.len);
+    char *const out = cJSON_PrintUnformatted(root);
+    ASSERT(out != NULL);
+    ASSERT(strstr(out, "\"content_objects\":3") != NULL);
+    ASSERT(strstr(out, "\"content_complete\":2") != NULL);
+    /* NEITHER THE OBJECTS NOR A SUBSET OF THEM: the offers table's own size, which is the
+       store/manifest line showing up in a number. */
+    ASSERT(strstr(out, "\"content_manifests\":2") != NULL);
+    ASSERT(strstr(out, "\"content_bytes_held\":512") != NULL);
+    /* THE PAIR THE PER-OBJECT TABLE WAS ACTUALLY WATCHED FOR, aggregated: two numbers climbing
+       together is a fleet making progress, and held under wanted is work still to do. */
+    ASSERT(strstr(out, "\"content_chunks_held\":16") != NULL);
+    ASSERT(strstr(out, "\"content_chunks_wanted\":30") != NULL);
+    ASSERT(strstr(out, "\"content_idle_avg_secs\":7") != NULL);
+    ASSERT(strstr(out, "\"content_space_free_bytes\":65536") != NULL);
+    ASSERT(strstr(out, "\"content_persistent\":1") != NULL);
+    /* AND NO OBJECT IS NAMED, which is the point of the whole move: a health report must not grow
+       with a node's disk. The key is matched WITH ITS QUOTES, because `content_id` is a prefix of
+       `content_idle_avg_secs` and the bare substring is in every one of these reports. */
+    ASSERT(strstr(out, "\"content_id\"") == NULL);
+    free(out);
+    cJSON_Delete(root);
+
+    /* A STORE THAT CANNOT SAY HOW MUCH ROOM IS LEFT OMITS THAT ONE KEY, rather than publishing a
+       zero a manager would read as "full". */
+    iotdata_kvr_init(&b, kv, sizeof(kv));
+    iotdata_node_status_t q = s;
+    q.content.has_space = false;
+    ASSERT(iotdata_node_status_pack(&b, &q, IOTDATA_NODE_STATUS_SCOPE_CONTENT) > 0);
+    cJSON *const r2 = cJSON_CreateObject();
+    node_json_kvr(NULL, r2, IOTDATA_NODE_TLV_STATUS, kv, b.len);
+    char *const o2 = cJSON_PrintUnformatted(r2);
+    ASSERT(o2 != NULL && strstr(o2, "content_space_free_bytes") == NULL && strstr(o2, "\"content_objects\":3") != NULL);
+    free(o2);
+    cJSON_Delete(r2);
+
+    /* THE RETIRED KEYS, 0x0D and 0x0E, which this build must not claim to understand: they were
+       CONTENT_COUNT and CONTENT_ENTRY, and a node still running that firmware sends them. */
+    iotdata_kvr_init(&b, kv, sizeof(kv));
+    iotdata_kvr_add_u8(&b, 0x0Du, 3u);
+    cJSON *const r3 = cJSON_CreateObject();
+    node_json_kvr(NULL, r3, IOTDATA_NODE_TLV_STATUS, kv, b.len);
+    char *const o3 = cJSON_PrintUnformatted(r3);
+    ASSERT(o3 != NULL);
+    ASSERT(strstr(o3, "content_count") == NULL && strstr(o3, "content_objects") == NULL);
+    free(o3);
+    cJSON_Delete(r3);
+    return true;
+}
+
+/* CONTENT IS NOT A KVR, and this is what says so. Every system TLV but this one is key/length/value
+ * triples, and the generic renderer walked a CONTENT value as if it were -- publishing whatever the
+ * packed positional bytes happened to look like when read as keys. Nothing caught it because
+ * nothing built a CONTENT report until §15's inventory, which is the first thing a node answers
+ * with. Both scopes, because the TAG picking the parser is the decision being tested: the two have
+ * two entry shapes and a reader must not guess which from the length.
+ */
+static bool test_content_inventory_json(void) {
+    uint8_t val[IOTDATA_TLV_VALUE_MAX];
+    size_t at = iotdata_content_header_pack(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL);
+    ASSERT(at == IOTDATA_CONTENT_HEADER_SIZE);
+    const iotdata_content_inventory_item_t e = {
+        .id = 0x001003u, .state = IOTDATA_CONTENT_STATE_FETCHING, .flags = IOTDATA_CONTENT_INVENTORY_FLAG_PERSISTENT, .size = 448u, .held = 96u, .since_s = 7u
+    };
+    at += iotdata_content_inventory_item_pack(&val[at], sizeof(val) - at, &e);
+
+    cJSON *root = cJSON_CreateObject();
+    ASSERT(root != NULL);
+    node_json_kvr(NULL, root, IOTDATA_NODE_TLV_CONTENT, val, at);
+    char *out = cJSON_PrintUnformatted(root);
+    ASSERT(out != NULL);
+    ASSERT(strstr(out, "\"subkind\":\"inventory\"") != NULL);
+    ASSERT(strstr(out, "\"scope\":\"items\"") != NULL);
+    ASSERT(strstr(out, "\"selection\":\"all\"") != NULL); /* which of the three questions this answers */
+    ASSERT(strstr(out, "\"selected\"") == NULL);            /* and ALL names no object, so there is nothing to name */
+    ASSERT(strstr(out, "\"content_id\":4099") != NULL);
+    ASSERT(strstr(out, "\"state\":\"fetching\"") != NULL);
+    /* BYTES, NOT CHUNKS -- the one thing §15's record gains over the STATUS row it replaces, and
+       the field names say which so a reader cannot take one for the other. */
+    ASSERT(strstr(out, "\"size_bytes\":448") != NULL);
+    ASSERT(strstr(out, "\"held_bytes\":96") != NULL);
+    ASSERT(strstr(out, "\"described\":false") != NULL); /* nothing describes it: put here by cable */
+    free(out);
+    cJSON_Delete(root);
+
+    /* THE MANIFESTS SCOPE: whole manifest values, nested, rendered by the same function that
+       renders an advertisement because they are the same bytes. */
+    at = iotdata_content_header_pack(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, 0x001003u);
+    const iotdata_content_manifest_t m = { .id = 0x001003u, .generation = 5u, .size = 448u, .hash = 0xABCDEF0123456789u, .sig_id = IOTDATA_CONTENT_SIG_NONE,
+                                           .expiry_m = 60u, .encoding = 0x10u, .name = "image-0.9.11" };
+    at += iotdata_content_manifest_pack(&val[at], sizeof(val) - at, &m);
+    root = cJSON_CreateObject();
+    ASSERT(root != NULL);
+    node_json_kvr(NULL, root, IOTDATA_NODE_TLV_CONTENT, val, at);
+    out = cJSON_PrintUnformatted(root);
+    ASSERT(out != NULL);
+    ASSERT(strstr(out, "\"scope\":\"manifests\"") != NULL);
+    ASSERT(strstr(out, "\"selection\":\"one\"") != NULL);
+    ASSERT(strstr(out, "\"selected\":4099") != NULL); /* this answer was asked about one object */
+    ASSERT(strstr(out, "\"manifests\":[") != NULL);
+    ASSERT(strstr(out, "\"name\":\"image-0.9.11\"") != NULL); /* what only this scope can say */
+    ASSERT(strstr(out, "\"generation\":5") != NULL);
+    /* A STRING, because a CRC-64 through a JSON double comes out approximate and a hash a consumer
+       cannot compare is worse than no hash at all. */
+    ASSERT(strstr(out, "\"hash\":\"0xABCDEF0123456789\"") != NULL);
+    /* SIG_NONE MEANS THIS OBJECT *IS* A SIGNATURE STREAM, not that it is unsigned. */
+    ASSERT(strstr(out, "\"is_signature\":true") != NULL);
+    ASSERT(strstr(out, "\"expiry_mins\":60") != NULL);
+    free(out);
+    cJSON_Delete(root);
+
+    /* AND A HEADER ALONE IS AN ANSWER: an empty array, which is "I hold nothing" -- distinguishable
+       from a node that never replied, which is the whole reason the builder answers rather than
+       refusing. */
+    at = iotdata_content_header_pack(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL);
+    root = cJSON_CreateObject();
+    node_json_kvr(NULL, root, IOTDATA_NODE_TLV_CONTENT, val, at);
+    out = cJSON_PrintUnformatted(root);
+    ASSERT(strstr(out, "\"items\":[]") != NULL);
+    free(out);
+    cJSON_Delete(root);
+
+    /* A SET (§15 step 3). The header cannot name two objects, so it says SET -- and this is the
+       case a consumer must not read as a node's whole inventory, which is why `selection` is
+       published for every answer rather than only when there is an id to go with it. */
+    at = iotdata_content_header_pack(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_SET);
+    at += iotdata_content_inventory_item_pack(&val[at], sizeof(val) - at, &e);
+    root = cJSON_CreateObject();
+    node_json_kvr(NULL, root, IOTDATA_NODE_TLV_CONTENT, val, at);
+    out = cJSON_PrintUnformatted(root);
+    ASSERT(strstr(out, "\"selection\":\"set\"") != NULL);
+    ASSERT(strstr(out, "\"selected\"") == NULL); /* there is no one object to name, and the entries are the list */
+    ASSERT(strstr(out, "\"content_id\":4099") != NULL);
+    free(out);
+    cJSON_Delete(root);
+
+    /* A VALUE TOO SHORT TO BE A CONTENT HEADER says so rather than rendering nothing: two bytes
+       used to walk the kvr loop and publish a key. */
+    root = cJSON_CreateObject();
+    node_json_kvr(NULL, root, IOTDATA_NODE_TLV_CONTENT, val, 2u);
+    out = cJSON_PrintUnformatted(root);
+    ASSERT(strstr(out, "\"error\"") != NULL);
+    free(out);
+    cJSON_Delete(root);
     return true;
 }
 
@@ -3893,7 +4074,7 @@ static bool test_down_held_is_delivered_at_its_real_length(void) {
        a station nobody is the witness of cannot be delivered to. So it speaks first, with the
        window CLOSED by the time the command is originated. */
     uint8_t adv[TEST_FRAME_MAX];
-    const int an = build_advert(adv, sizeof(adv), 0x057D, 7, 30u, 600u); /* known, listening in ten minutes */
+    const int an = build_advert(adv, sizeof(adv), 0x057D, 7, 30u, 600u, IOTDATA_CONTENT_KINDS_ANY); /* known, listening in ten minutes */
     ASSERT(an > 0);
     (void)node_on_packet(&ns, adv, (size_t)an, 0x057D);
     ASSERT(ns.down.station[1].window_seen); /* it is on the table, and not yet listening */
@@ -3910,7 +4091,7 @@ static bool test_down_held_is_delivered_at_its_real_length(void) {
     /* AND NOW IT IS LISTENING. The held copy must come back out at the size it went in at. */
     const int at = packet_handler_calls;
     uint8_t adv2[TEST_FRAME_MAX];
-    const int an2 = build_advert(adv2, sizeof(adv2), 0x057D, 8, 30u, 0u); /* and now it is */
+    const int an2 = build_advert(adv2, sizeof(adv2), 0x057D, 8, 30u, 0u, IOTDATA_CONTENT_KINDS_ANY); /* and now it is */
     ASSERT(an2 > 0);
     (void)node_on_packet(&ns, adv2, (size_t)an2, 0x057D);
     ASSERT_EQ_INT(packet_handler_calls, at + 1); /* something was put on the air */
@@ -3949,7 +4130,7 @@ static bool test_down_held_broadcast_reaches_every_station(void) {
     for (int i = 0; i < 2; i++) {
         const int at = packet_handler_calls;
         uint8_t adv[TEST_FRAME_MAX];
-        const int an = build_advert(adv, sizeof(adv), who[i], (uint16_t)(20 + i), 30u, 0u);
+        const int an = build_advert(adv, sizeof(adv), who[i], (uint16_t)(20 + i), 30u, 0u, IOTDATA_CONTENT_KINDS_ANY);
         ASSERT(an > 0);
         (void)node_on_packet(&ns, adv, (size_t)an, who[i]);
         ASSERT_EQ_INT(packet_handler_calls, at + 1);
@@ -4158,6 +4339,8 @@ int main(void) {
     RUN_TEST(mesh_node_gateway_status_is_root);
     RUN_TEST(config_report_json);
     RUN_TEST(table_report_json);
+    RUN_TEST(content_volume_json);
+    RUN_TEST(content_inventory_json);
     RUN_TEST(text_values_still_render_as_strings);
     RUN_TEST(version_report_as_the_monitor_sees_it);
     RUN_TEST(control_over_the_air_reaches_the_same_handler);

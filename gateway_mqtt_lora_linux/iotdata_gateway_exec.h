@@ -278,14 +278,14 @@ static uint8_t exec_node_table_count(const uint8_t entry) {
     if (!st)
         return 0;
     switch (entry) {
-    case IOTDATA_NODE_STATUS_STATIONS_ENTRY:
+    case IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY:
         return (uint8_t)st->network.count;
     case IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY:
         return (uint8_t)netw_peer_count(&st->network);
     case IOTDATA_NODE_STATUS_FILTERS_ENTRY:
         return (uint8_t)filter_count(&st->filter);
-    case IOTDATA_NODE_STATUS_CONTENT_ENTRY:
-        return iotdata_node_content_table_count(&gateway_content, &gateway_offers);
+    /* NO CONTENT CASE ANY MORE: the content table became the STATUS volume group, which this seam
+       does not carry -- it carries ROWS, and the summary has none (§15). */
     default:
         return 0;
     }
@@ -321,7 +321,7 @@ static bool exec_node_table_row(const uint8_t entry, const uint8_t index, uint8_
         return false;
     int slot = -1;
     switch (entry) {
-    case IOTDATA_NODE_STATUS_STATIONS_ENTRY: {
+    case IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY: {
         EXEC_TABLE_NTH_IF(st->network.s, st->network.count, station, netw_is_node, index, slot);
         if (slot < 0)
             return false;
@@ -363,8 +363,6 @@ static bool exec_node_table_row(const uint8_t entry, const uint8_t index, uint8_
         iotdata_node_entry_put_u8(row, 3, (e->source == FILTER_AUTO) ? IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_AUTO : IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_MANUAL);
         return true;
     }
-    case IOTDATA_NODE_STATUS_CONTENT_ENTRY:
-        return iotdata_node_content_table_row(&gateway_content, &gateway_offers, index, row, hw_time_ms());
     default:
         return false;
     }

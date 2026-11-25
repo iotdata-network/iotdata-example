@@ -507,6 +507,11 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                 if (args.targets_overflow) {
                     ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "too many targets (at most %u)", (unsigned)IOTDATA_NODE_CONTROL_TARGETS_MAX));
                     st->stat_req_bad++;
+                } else if (args.contents_overflow) {
+                    /* FOR THE TARGETS' REASON, one layer in: a selection cut down to fit would be
+                       answered in full, so the answer would describe a question nobody asked (§15). */
+                    ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "too many content ids (at most %u)", (unsigned)IOTDATA_NODE_CONTROL_CONTENTS_MAX));
+                    st->stat_req_bad++;
                 } else if (buffer_queue_count(&st->queue) + args.targets_count > CTRL_QUEUE_MAX) {
                     ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "busy: %u staged, no room for %u more", (unsigned)buffer_queue_count(&st->queue), (unsigned)args.targets_count));
                     st->stat_req_bad++;

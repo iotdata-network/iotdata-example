@@ -182,7 +182,7 @@ const COMMANDS = {
     'vers': { summary: 'request VERSION — device firmware, platform, build, serial' },
     'vari': { summary: 'request VARIANT — iotdata variant suite produced' },
     'ctrl': { summary: 'request CONTROL — supported control operations' },
-    'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope', scopes: 'node | mesh | stations | filters | peers | content | all, comma-separated   (default: node,mesh)' },
+    'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope', scopes: 'node | mesh | node-peers | filters | mesh-peers | content | all, comma-separated   (default: node,mesh)   (stations and peers still accepted)' },
     'conf': { summary: "request CONFIG — the device's own settable values" },
     'conf-set': { summary: 'write one or more config values', takes: 'config', config: '<id>:<type>=<value> ...   e.g. 0x051:u8=20 0x042:u32=300000' },
     'sett': { summary: 'request SETTINGS — the station id and the reporting schedule' },
@@ -197,7 +197,13 @@ const COMMANDS = {
             '                        A LIST IS AN ASSIGNMENT, NOT A PATCH: a list that omits a rule removes it.',
     },
     'diag': { summary: 'request DIAGNOSTICS — diagnostic operations and recordings' },
-    'cont': { summary: 'request CONTENT — tbd' },
+    'cont': {
+        summary: 'request CONTENT — the inventory: what a node holds, or what it offers',
+        takes: 'scope+content',
+        scopes: 'items | manifests   (default: items)   plus any number of content ids to ask about just those\n' +
+            '                        NOT `content manifests`, which prints to the NODE\'s own console and so is\n' +
+            '                        only readable if you are standing at it; this comes back over the air',
+    },
     'reports': { summary: 'request every report the node can produce, in type order' },
 
     // --- generic system control ---------------------------------------------------------------
@@ -253,7 +259,7 @@ const COMMANDS = {
         takes: 'manifest',
         manifest: '<id in hex> --sig <id in hex>|self   [--name <text>] [--expiry <minutes>|indefinite] [--encoding <hex>]',
     },
-    'content-manifests': { summary: 'print the offers this node knows, held or not, on its console' },
+    'content-manifests': { summary: "print the offers this node knows, held or not, on its console (see `cont manifests` for the answer over the air)" },
     'content-advertise': {
         summary: "put one of this node's OWN offers on the air (a cache may not re-originate one)",
         takes: 'content+audience',
@@ -427,6 +433,24 @@ function buildRequest(name, args) {
         if (opts.name !== null) req.name = opts.name;
         if (opts.expiry !== null) req.expiry = opts.expiry;
         if (opts.encoding !== null) req.encoding = opts.encoding;
+    } else if (spec.takes === 'scope+content') {
+        /* THE SCOPE FIRST AND THE IDS AFTER IT, which is the wire's order and not just this
+           parser's: the selection is [scope][id:u24]*, so an id cannot be named without a scope to
+           put it after. All omitted is the unqualified question -- everything a node holds.
+           ONE ID TRAVELS AS A STRING AND SEVERAL AS AN ARRAY, which is the spelling `target`
+           already has: asking about one object is the common case and should not have to be written
+           as a list of one. */
+        /* AND THE SCOPE WORD IS CHECKED HERE, which no other scope is: everywhere else a word this
+           tool does not know is the node's to reject, and the cost of being wrong is an error back.
+           Here it is silence -- `cont 1a2b3c` would travel as the scope "1a2b3c", which the node
+           reads as the default scope with NO id, and the answer would be a node's whole inventory
+           presented as the answer about one object. */
+        if (args[0] !== undefined && !['items', 'content', 'manifests'].includes(args[0]))
+            throw new Error(`${name}: '${args[0]}' is not a scope -- name the scope first (items|manifests), then the ids`);
+        if (args[0] !== undefined) req.scope = args[0];
+        const ids = args.slice(1).map((w) => parseContent(name, w));
+        if (ids.length === 1) req.content = ids[0];
+        else if (ids.length > 1) req.content = ids;
     } else if (spec.takes === 'scope' && args[0] !== undefined) req.scope = args[0];
     else if (spec.takes === 'config') req.set = parseConfigAssignments(args);
     else if (spec.takes === 'stations') {

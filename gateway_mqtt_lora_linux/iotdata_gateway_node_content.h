@@ -88,15 +88,48 @@ static void gateway_content_on_tlv(const uint8_t *const val, const uint8_t vlen,
    arbitrary TLV type, so an offer travels by exactly the route a command does. */
 static bool gateway_content_originate(void *const ctx, const uint16_t audience, const uint8_t *const tlv, const size_t len) {
     node_state_t *const ns = (node_state_t *)ctx;
-    return ns != NULL && len > 0u && node_send_down(ns, tlv, len, audience, IOTDATA_NODE_TLV_CONTENT);
+    if (ns == NULL || len == 0u)
+        return false;
+    /* A NEW CAMPAIGN CLEARS WHAT EVERY STATION WAS TOLD, and this is where the two halves of the
+     * cap meet. The offers table caps how many times the CADENCE states an offer; the hold table
+     * caps how many times each STATION is handed one. Both are released by the same event -- an
+     * operator asking, or the offer being described again -- and neither is released by time.
+     *
+     * `told == 1` IS THAT EVENT, as seen from here: advertise() has just counted this origination,
+     * so a 1 means it is the first of a run. That happens after retell() (the operator asked),
+     * after author() (it is a new description), and on a row that has never been stated at all.
+     * All three are legitimately a fresh start, which is why this needs no flag of its own and no
+     * second callback: the count the offers table already keeps says it.
+     *
+     * A FORWARDER CANNOT DO THIS, which is why only the originator counts -- see §16.2. */
+    const uint32_t topic = iotdata_node_down_topic_of(IOTDATA_NODE_TLV_CONTENT, tlv, len);
+    if (topic != 0u) {
+        const iotdata_node_content_manifest_t *const row = iotdata_node_content_manifest_find(&gateway_offers, topic);
+        if (row == NULL || row->told <= 1u)
+            (void)iotdata_node_down_topic_forget(&ns->down, topic);
+    }
+    return node_send_down(ns, tlv, len, audience, IOTDATA_NODE_TLV_CONTENT);
 }
 
 /* SEPARATE FROM gateway_content_begin() for the reason the settings attach is separate from
    node_begin(): the store is opened before the node exists -- deliberately, so that a bad
    directory cannot stop a gateway gatewaying -- and an originate callback needs the node. */
+/* WHAT WE HAVE, when asked -- either scope (§15), since the scope travels in the selection and the
+   builder owns the choice between them. The clock is read here for the reason exec_node_table_row()
+   reads one: the build seam carries no now_ms. */
+static int gateway_content_inventory(uint8_t *const buf, const size_t size, const uint8_t *const sel, const uint8_t sellen, iotdata_node_partial_t *const p) {
+    return iotdata_node_content_inventory_build(&gateway_content, &gateway_offers, buf, size, sel, sellen, p, hw_time_ms());
+}
+
+/* HOW MUCH, for every STATUS report -- the volume summary that replaced the per-object table
+   (§15). Reads its own clock for gateway_content_inventory()'s reason. */
+static void gateway_content_status(iotdata_node_status_content_t *const out) {
+    iotdata_node_content_summary(&gateway_content, &gateway_offers, out, hw_time_ms());
+}
+
 static void gateway_content_attach(node_state_t *const ns) {
     iotdata_node_content_control_offers_init(&gateway_offers, gateway_content_originate, ns);
-    node_content_attach(ns, gateway_content_on_tlv);
+    node_content_attach(ns, gateway_content_on_tlv, gateway_content_inventory, gateway_content_status);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------

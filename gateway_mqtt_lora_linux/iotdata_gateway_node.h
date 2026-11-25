@@ -19,6 +19,14 @@ typedef iotdata_node_control_result_t (*node_control_handler_t)(uint8_t subject,
    round -- and the include order IS the dependency DAG. Members point down; an upward edge is a
    callback. See THE HEADER TIERS in iotdata_gateway.c. */
 typedef void (*node_content_handler_t)(const uint8_t *val, uint8_t vlen, uint32_t now_ms);
+/* THE CONTENT INVENTORY, which only the content module can answer: it spans the store and the
+   offers, and nothing else can see both. Returns the value length, or -1 for a scope it cannot
+   serve. It reads its own clock, as the table callbacks do, because the build seam carries none. */
+typedef int (*node_inventory_fn)(uint8_t *buf, size_t size, const uint8_t *sel, uint8_t sellen, iotdata_node_partial_t *p);
+/* AND THE VOLUME, which is the same module's other answer: STATUS's content group since the
+   per-object table went (§15). Same owner, same attach, different question -- how much is here,
+   rather than which objects. The type is the platform's, because STATUS owns the struct. */
+typedef iotdata_node_status_content_fn node_content_status_fn;
 
 /* Filled on demand: how this station sees the mesh it is part of. */
 typedef void (*node_status_mesh_handler_t)(iotdata_node_status_mesh_t *out);
@@ -47,6 +55,8 @@ typedef struct {
     node_tx_handler_t tx; /* radio */
     node_control_handler_t control;
     node_content_handler_t content; /* NULL on a build with no offers table: the TLV is then counted unknown */
+    node_inventory_fn inventory;    /* and the other direction: what we HAVE, when asked */
+    node_content_status_fn content_status; /* the volume of it, for every STATUS report */
     /* WHAT WE HAVE ALREADY ACTED ON, including our own originations -- which is what lets a
        gateway act on a BROADCAST at all. See iotdata_node_down.h. */
     iotdata_node_down_acted_t acted;
@@ -77,11 +87,15 @@ typedef struct {
 
     /* stats */
     uint32_t stat_rx, stat_requests, stat_reports, stat_commands, stat_unknown;
+    uint32_t stat_reports_failed; /* X2: a report that could not be built leaves a trace */
     /* ours, understood, and declined on a nameable condition: neither serviced nor unheard-of */
     uint32_t stat_refused;
     const char *refusal;
 
-    uint8_t _buffer_kv[IOTDATA_MAX_PACKET_SIZE];
+    /* THE VALUE BUDGET, NOT THE PACKET SIZE (X2). This layer PUBLISHES to MQTT and never encodes,
+       so an oversized page here was never fatal the way the relay's was -- but it was still a page
+       no radio could have carried, which makes it the wrong shape for a report. */
+    uint8_t _buffer_kv[IOTDATA_TLV_VALUE_MAX];
     iotdata_encoder_t _iotdata_enc;
     iotdata_decoder_t _iotdata_dec;
     buffer_pool_t *pool;
@@ -151,15 +165,17 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
             .reason = IOTDATA_NODE_REASON_UNKNOWN,
             .has_image = iotdata_node_firmware_image_status(&s.image),
             .has_stations = table_count,
-            .stations = table_count ? st->table_count(IOTDATA_NODE_STATUS_STATIONS_ENTRY) : 0,
+            .stations = table_count ? st->table_count(IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY) : 0,
             .has_filters = table_count,
             .filters = table_count ? st->table_count(IOTDATA_NODE_STATUS_FILTERS_ENTRY) : 0,
-            .has_content = table_count,
-            .content = table_count ? st->table_count(IOTDATA_NODE_STATUS_CONTENT_ENTRY) : 0,
             .mesh.peers = table_count ? st->table_count(IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY) : 0,
         };
         if (st->status_mesh)
             st->status_mesh(&s.mesh);
+        /* THE CONTENT VOLUME, from the content module, exactly as the mesh group comes from the
+           mesh's own handler -- it used to be one number off the table seam (§15). */
+        if (st->content_status)
+            st->content_status(&s.content);
         /* THE PERSISTENCE HEALTH, from the same mapper the runtime's own builder uses rather than
            from a second copy of the rule -- this is one of the three status builders X1 is about,
            and the one fact they must not disagree on is whether this node can keep anything. */
@@ -253,26 +269,80 @@ static int node_build_diagnostics(node_state_t *st, uint8_t *buf, const size_t s
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static int node_build(node_state_t *st, const uint8_t type, uint8_t *buf, const size_t size, const uint8_t scope, iotdata_node_partial_t *partial) {
-    switch (type) {
-    case IOTDATA_NODE_TLV_VERSION:
-        return node_build_version(st, buf, size);
-    case IOTDATA_NODE_TLV_VARIANT:
-        return node_build_variant(st, buf, size);
-    case IOTDATA_NODE_TLV_CONTROL:
-        return node_build_control(st, buf, size);
-    case IOTDATA_NODE_TLV_STATUS:
-        return node_build_status(st, buf, size, scope, partial);
-    case IOTDATA_NODE_TLV_CONFIG:
-        return node_build_config(st, buf, size, partial);
-    case IOTDATA_NODE_TLV_SETTINGS:
-        return node_build_settings(st, buf, size, (scope != 0u) ? &scope : NULL, (scope != 0u) ? 1u : 0u);
-    case IOTDATA_NODE_TLV_DIAGNOSTICS:
-        return node_build_diagnostics(st, buf, size, partial);
-    default:
-        return -1; /* nothing we can say about this type */
-    }
+/* THE ENTRIES (X1). The second of the three switches that each held a private opinion about which
+ * types exist, now a table the one dispatch in iotdata_node_runtime.h reads. The builders above are
+ * untouched and stay this layer's: a gateway's VARIANT packs none because it originates no
+ * telemetry, and its STATUS carries mesh and peer tables a sensor has nothing to put in.
+ *
+ * RECEIVE has no entry, which is the one hole and a deliberate one -- see the note above
+ * iotdata_node_build(). CONTENT answers the INVENTORY in either of §15's two scopes, and answers a
+ * scope it does not know with a refusal rather than an empty value.
+ */
+static int node_entry_version(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    (void)sel;
+    (void)sellen;
+    (void)p;
+    return node_build_version((node_state_t *)ctx, buf, size);
 }
+static int node_entry_variant(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    (void)sel;
+    (void)sellen;
+    (void)p;
+    return node_build_variant((node_state_t *)ctx, buf, size);
+}
+static int node_entry_control(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    (void)sel;
+    (void)sellen;
+    (void)p;
+    return node_build_control((node_state_t *)ctx, buf, size);
+}
+static int node_entry_status(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    return node_build_status((node_state_t *)ctx, buf, size, iotdata_node_select_scope(sel, sellen), p);
+}
+static int node_entry_config(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    (void)sel;
+    (void)sellen;
+    return node_build_config((node_state_t *)ctx, buf, size, p);
+}
+static int node_entry_diagnostics(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    (void)sel;
+    (void)sellen;
+    return node_build_diagnostics((node_state_t *)ctx, buf, size, p);
+}
+/* CONTENT: THE INVENTORY (NOTES_CONTENT §15). The selection is `[scope][id:u24]` -- the scope
+   picks which question (ITEMS, the default, or MANIFESTS), and a content-id picks one object where
+   absence means all of them. The store lives behind the content module, which depends on this
+   header rather than the other way round, so it arrives as a callback exactly as the TLV consumer
+   and the status tables do.
+   NO MODULE, NO INVENTORY: length 0, and that is an ANSWER -- a node with no content store holds
+   nothing, which a manager cannot otherwise tell from a node that never replied. It is NOT a kvr,
+   because CONTENT is the one system TLV that never was. */
+static int node_entry_content(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    const node_state_t *const st = (const node_state_t *)ctx;
+    if (st->inventory == NULL)
+        return 0;
+    /* THE SELECTION GOES THROUGH WHOLE, scope byte and ids together: this layer used to pick the
+       scope and one id out of it, which made it a second reader of a grammar that now carries a
+       set. The one reader is the inventory builder (§15). */
+    return st->inventory(buf, size, sel, sellen, p);
+}
+static int node_entry_settings(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    (void)p;
+    /* STRAIGHT THROUGH: SETTINGS' selection is a list of keys, not a scope. */
+    return node_build_settings((node_state_t *)ctx, buf, size, sel, sellen);
+}
+
+static const iotdata_node_build_fn node_build_table[IOTDATA_NODE_TLV_SYSTEM_COUNT] = {
+    /* IOTDATA_NODE_TLV_RECEIVE: the one deliberate hole, H1's to fill */
+    [IOTDATA_NODE_TLV_VERSION] = node_entry_version,
+    [IOTDATA_NODE_TLV_VARIANT] = node_entry_variant,
+    [IOTDATA_NODE_TLV_CONTROL] = node_entry_control,
+    [IOTDATA_NODE_TLV_STATUS] = node_entry_status,
+    [IOTDATA_NODE_TLV_CONFIG] = node_entry_config,
+    [IOTDATA_NODE_TLV_DIAGNOSTICS] = node_entry_diagnostics,
+    [IOTDATA_NODE_TLV_CONTENT] = node_entry_content,
+    [IOTDATA_NODE_TLV_SETTINGS] = node_entry_settings,
+};
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -292,20 +362,9 @@ static const char *node_json_table_kind(const uint8_t k) {
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static const char *node_json_content_state(const uint8_t st) {
-    switch (st) {
-    case IOTDATA_NODE_STATUS_CONTENT_STATE_HOLDING:
-        return "holding";
-    case IOTDATA_NODE_STATUS_CONTENT_STATE_FETCHING:
-        return "fetching";
-    case IOTDATA_NODE_STATUS_CONTENT_STATE_CACHING:
-        return "caching";
-    case IOTDATA_NODE_STATUS_CONTENT_STATE_FAILED:
-        return "failed";
-    default:
-        return "unknown";
-    }
-}
+/* The content STATE words are rendered by iotdata_content_state_str() where the inventory is
+   rendered below; this file used to carry a second copy of them for the STATUS row, which has
+   become the volume group (§15) and names no object, so it has no state to render. */
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
@@ -314,14 +373,15 @@ static void node_json_table_row(cJSON *const arr, const uint8_t entry, const uin
         return;
     cJSON *const o = cJSON_CreateObject();
     if (o) {
-        /* NOT EVERY ROW BEGINS WITH A STATION. Three of the four do, so this was hoisted out of the
-           switch -- and then the content row arrived, whose first three bytes are a u24 content id.
-           It published `station: 16`, which is 0x001003's first two bytes read as a station: a
-           field that looks like an answer and is an artefact of the layout. */
-        if (entry != IOTDATA_NODE_STATUS_CONTENT_ENTRY)
-            cJSON_AddNumberToObject(o, "station", (double)iotdata_node_entry_get_u16(val, 0));
+        /* EVERY ROW LEFT BEGINS WITH A STATION, and the exception is worth keeping on the page: the
+           CONTENT row did not -- its first three bytes were a u24 content id -- and this hoisted
+           line published `station: 16`, which is 0x001003's first two bytes read as a station: a
+           field that looks like an answer and is an artefact of the layout. That table is now the
+           volume group (§15), so the guard has gone with it; the next table whose row does not
+           start with a station needs it back. */
+        cJSON_AddNumberToObject(o, "station", (double)iotdata_node_entry_get_u16(val, 0));
         switch (entry) {
-        case IOTDATA_NODE_STATUS_STATIONS_ENTRY:
+        case IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY:
             cJSON_AddStringToObject(o, "kind", node_json_table_kind(val[2]));
             cJSON_AddNumberToObject(o, "variant", val[3]);
             cJSON_AddNumberToObject(o, "rssi", (double)(int8_t)val[4]);
@@ -336,15 +396,6 @@ static void node_json_table_row(cJSON *const arr, const uint8_t entry, const uin
             cJSON_AddNumberToObject(o, "age_secs", (double)iotdata_node_entry_get_u24(val, 8)); /* _secs like its sibling above: it is a duration */
             cJSON_AddBoolToObject(o, "accepting", (val[11] & IOTDATA_NODE_STATUS_MESH_PEERS_FLAG_ACCEPTING) != 0);
             cJSON_AddBoolToObject(o, "parent", (val[11] & IOTDATA_NODE_STATUS_MESH_PEERS_FLAG_PARENT) != 0);
-            break;
-        case IOTDATA_NODE_STATUS_CONTENT_ENTRY:
-            cJSON_AddNumberToObject(o, "content_id", (double)iotdata_node_entry_get_u24(val, 0));
-            cJSON_AddStringToObject(o, "state", node_json_content_state(val[3]));
-            cJSON_AddBoolToObject(o, "persistent", (val[4] & IOTDATA_NODE_STATUS_CONTENT_FLAG_PERSISTENT) != 0);
-            cJSON_AddNumberToObject(o, "held", iotdata_node_entry_get_u16(val, 5));
-            cJSON_AddNumberToObject(o, "total", iotdata_node_entry_get_u16(val, 7));
-            cJSON_AddNumberToObject(o, "expiry", iotdata_node_entry_get_u16(val, 9));
-            cJSON_AddNumberToObject(o, "idle", iotdata_node_entry_get_u16(val, 11));
             break;
         case IOTDATA_NODE_STATUS_FILTERS_ENTRY:
             cJSON_AddStringToObject(o, "action", val[2] == IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW ? "allow" : val[2] == IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK ? "block" : "none");
@@ -362,7 +413,10 @@ static void node_json_table_row(cJSON *const arr, const uint8_t entry, const uin
 /* The array a table's rows go into, created on first use and named for the table, so one STATUS
    object can carry the scalars and any of the three tables side by side. */
 static cJSON *node_json_table_array(cJSON *const obj, const uint8_t entry) {
-    const char *const name = entry == IOTDATA_NODE_STATUS_STATIONS_ENTRY ? "stations" : entry == IOTDATA_NODE_STATUS_FILTERS_ENTRY ? "filters" : entry == IOTDATA_NODE_STATUS_CONTENT_ENTRY ? "content" : "peers";
+    /* The group names are the SCOPE words, so what a reader asks for and what it gets back are
+       spelled the same (S1): a report whose groups were "stations" and "peers" against scopes of
+       the same two names meaning the opposite tables was the whole defect. */
+    const char *const name = entry == IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY ? "node-peers" : entry == IOTDATA_NODE_STATUS_FILTERS_ENTRY ? "filters" : "mesh-peers";
     cJSON *arr = cJSON_GetObjectItem(obj, name);
     if (!arr)
         arr = cJSON_AddArrayToObject(obj, name);
@@ -421,9 +475,188 @@ static void node_json_config(cJSON *const obj, const uint8_t *const buf, const s
     }
 }
 
+/* SETTINGS, DECODED RATHER THAN HEXED. A manager could write a schedule through this door and not
+   read one back: every rule list arrived as `"report":["00020168001E0000", ...]`, because the
+   generic value path hexes anything it has no width for and a rule list has no fixed width. The
+   formatter is the protocol's own -- the same one the console prints and the same grammar `sett-set`
+   parses -- so what comes out here can be pasted straight back in.
+   STILL AN ARRAY, one element per repeated REPORT key, and that is not inertia: an object keyed by
+   subject would read more nicely and would stop the array's own guarantee being demonstrable, which
+   is that THREE repeated keys arrive as three things rather than one name overwritten twice. Both a
+   unit test and a system test assert that shape for that reason. Each element carries its subject,
+   so nothing is lost by keeping it. */
+static void node_json_settings(cJSON *obj, const uint8_t *kvbuf, const size_t kvlen) {
+    size_t cur = 0;
+    uint8_t key, vlen;
+    const uint8_t *val;
+    cJSON *reports = NULL;
+    while (iotdata_kvr_next(kvbuf, kvlen, &cur, &key, &val, &vlen)) {
+        if (key == IOTDATA_NODE_SETTINGS_STATION && vlen == 2u)
+            cJSON_AddNumberToObject(obj, "station", (double)iotdata_node_settings_get_u16(val, 0));
+        else if (key == IOTDATA_NODE_SETTINGS_TOTAL && vlen == 1u)
+            cJSON_AddNumberToObject(obj, "total", (double)val[0]);
+        else if (key == IOTDATA_NODE_SETTINGS_REPORT) {
+            uint8_t subject = 0;
+            char text[80], namebuf[8]; /* two rules at RULES_MAX, each at most ~28 characters */
+            if (!iotdata_node_settings_record_fmt(val, vlen, &subject, text, sizeof(text)))
+                continue; /* truncated or unreadable: dropped rather than half-rendered */
+            if (reports == NULL)
+                reports = cJSON_AddArrayToObject(obj, "report");
+            if (reports == NULL)
+                return;
+            const char *name = iotdata_node_tlv_name(subject);
+            if (name == NULL)
+                name = snprintf_inline(namebuf, sizeof(namebuf), "0x%02X", subject);
+            cJSON *const row = cJSON_CreateObject();
+            if (row == NULL)
+                return;
+            cJSON_AddStringToObject(row, "subject", name);
+            cJSON_AddStringToObject(row, "rules", text);
+            cJSON_AddItemToArray(reports, row);
+        }
+    }
+}
+
+/* ONE RENDERER FOR A MANIFEST, used by the advertisement and by every entry of a manifests
+ * listing, because §15 made the listing entry the SAME BYTES rather than a second encoding. Two
+ * applications rendering a manifest two ways is exactly the drift that would make the decision
+ * pointless.
+ *
+ * THE HASH IS A STRING. It is a CRC-64 and JSON numbers are doubles, so any of the top eleven bits
+ * being set makes a number silently approximate -- a hash a consumer cannot compare against is
+ * worse than no hash.
+ */
+static void node_json_content_manifest(cJSON *const o, const iotdata_content_manifest_t *const m) {
+    char hex[2 + 16 + 1];
+    cJSON_AddNumberToObject(o, "content_id", (double)m->id);
+    cJSON_AddNumberToObject(o, "generation", m->generation);
+    cJSON_AddNumberToObject(o, "size_bytes", (double)m->size);
+    cJSON_AddStringToObject(o, "hash", snprintf_inline(hex, sizeof(hex), "0x%016" PRIX64, m->hash));
+    /* SIG_NONE MEANS THIS OBJECT *IS* A SIGNATURE STREAM, which is not the same as "unsigned" --
+       so it is published as a distinct thing rather than as the id 0. */
+    if (m->sig_id == IOTDATA_CONTENT_SIG_NONE)
+        cJSON_AddBoolToObject(o, "is_signature", true);
+    else
+        cJSON_AddNumberToObject(o, "signature_id", (double)m->sig_id);
+    /* MINUTES, and which minutes depends on where this came from: an advertisement states the
+       expiry FROM RECEIPT, a listing reports what is LEFT (§13's form). Both are this field. */
+    if (m->expiry_m == IOTDATA_CONTENT_EXPIRY_INDEFINITE)
+        cJSON_AddBoolToObject(o, "indefinite", true);
+    else
+        cJSON_AddNumberToObject(o, "expiry_mins", m->expiry_m);
+    cJSON_AddNumberToObject(o, "encoding", m->encoding);
+    cJSON_AddStringToObject(o, "name", (m->name != NULL) ? m->name : "");
+}
+
+/* CONTENT IS THE ONE SYSTEM TLV THAT IS NOT A KVR, and until this existed it went through the kvr
+ * walk below anyway -- which reads a packed positional value as key/length/value triples and
+ * publishes whatever that invents. Nothing noticed because nothing built a CONTENT report; §15's
+ * inventory is the first thing that does, so this is what makes either of its scopes readable.
+ *
+ * THE TAG PICKS THE PARSER, which is what §15 put the scope there for: the two scopes have two
+ * entry shapes, fixed items and nested whole manifest values, and a reader must not have to guess
+ * from the length which one it is holding.
+ */
+static void node_json_content(cJSON *const obj, const uint8_t *const val, const size_t vlen) {
+    uint8_t kind = 0, tag = 0;
+    uint32_t id = 0;
+    if (!iotdata_content_header_parse(val, vlen, &kind, &tag, &id)) {
+        cJSON_AddStringToObject(obj, "error", "short: not even a content header");
+        return;
+    }
+    switch (kind) {
+    case IOTDATA_CONTENT_MANIFEST:
+        cJSON_AddStringToObject(obj, "subkind", "manifest");
+        break;
+    case IOTDATA_CONTENT_RANGES:
+        cJSON_AddStringToObject(obj, "subkind", "ranges");
+        break;
+    case IOTDATA_CONTENT_CHUNKS:
+        cJSON_AddStringToObject(obj, "subkind", "chunks");
+        break;
+    case IOTDATA_CONTENT_INVENTORY:
+        cJSON_AddStringToObject(obj, "subkind", "inventory");
+        break;
+    default:
+        cJSON_AddStringToObject(obj, "subkind", "?");
+        break;
+    }
+    if (kind == IOTDATA_CONTENT_MANIFEST) {
+        /* ONE MANIFEST PER TLV (§3), so this is an advertisement rather than a listing -- and the
+           same renderer serves the nested entries below, because it is the same bytes. */
+        iotdata_content_manifest_t m;
+        if (iotdata_content_manifest_parse(val, vlen, &m))
+            node_json_content_manifest(obj, &m);
+        return;
+    }
+    if (kind != IOTDATA_CONTENT_INVENTORY) {
+        /* RANGES and CHUNKS have no builder yet; say what it is and leave the bytes alone rather
+           than half-rendering a format this has not been taught. */
+        cJSON_AddNumberToObject(obj, "content_id", (double)id);
+        cJSON_AddNumberToObject(obj, "tag", tag);
+        return;
+    }
+    cJSON_AddStringToObject(obj, "scope", iotdata_node_content_scope_str(tag));
+    /* THE HEADER ID IS THE SELECTION HERE, not a subject, and it has three readings (§15) -- so
+       `selection` is published for every answer and says which, while `selected` names the object
+       only when the selection is one object. A field called content_id would have read as "this
+       answer is about this object", and the whole point of publishing the selection is that a
+       consumer can tell a NARROWED list from a node's whole inventory: "all" may be cached as what
+       that node holds, and the other two may not. */
+    cJSON_AddStringToObject(obj, "selection", (id == IOTDATA_CONTENT_INVENTORY_ALL) ? "all" : ((id == IOTDATA_CONTENT_INVENTORY_SET) ? "set" : "one"));
+    if (id != IOTDATA_CONTENT_INVENTORY_ALL && id != IOTDATA_CONTENT_INVENTORY_SET)
+        cJSON_AddNumberToObject(obj, "selected", (double)id);
+    if (tag == IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS) {
+        cJSON *const arr = cJSON_AddArrayToObject(obj, "manifests");
+        size_t cursor = 0;
+        iotdata_content_manifest_t m;
+        while (arr != NULL && iotdata_content_inventory_manifest_next(val, vlen, &cursor, &m)) {
+            cJSON *const o = cJSON_CreateObject();
+            if (o == NULL)
+                break;
+            node_json_content_manifest(o, &m);
+            cJSON_AddItemToArray(arr, o);
+        }
+        return;
+    }
+    if (tag == IOTDATA_NODE_CONTENT_SCOPE_ITEMS) {
+        cJSON *const arr = cJSON_AddArrayToObject(obj, "items");
+        iotdata_content_inventory_item_t e;
+        for (uint8_t i = 0; arr != NULL && iotdata_content_inventory_item_parse(val, vlen, i, &e); i++) {
+            cJSON *const o = cJSON_CreateObject();
+            if (o == NULL)
+                break;
+            cJSON_AddNumberToObject(o, "content_id", (double)e.id);
+            cJSON_AddStringToObject(o, "state", iotdata_content_state_str(e.state));
+            cJSON_AddBoolToObject(o, "persistent", (e.flags & IOTDATA_CONTENT_INVENTORY_FLAG_PERSISTENT) != 0);
+            /* THE ONE CROSS-REFERENCE between the scopes, and it is one bit on purpose: it says
+               "there is more to learn, ask the manifests scope", and nothing more. */
+            cJSON_AddBoolToObject(o, "described", (e.flags & IOTDATA_CONTENT_INVENTORY_FLAG_DESCRIBED) != 0);
+            cJSON_AddNumberToObject(o, "size_bytes", (double)e.size); /* _bytes, not chunks: §15's whole gain over the status row */
+            cJSON_AddNumberToObject(o, "held_bytes", (double)e.held);
+            cJSON_AddNumberToObject(o, "idle_secs", (double)e.since_s);
+            cJSON_AddItemToArray(arr, o);
+        }
+        return;
+    }
+    /* A SCOPE THIS GATEWAY DOES NOT KNOW: say so and publish the number, because a newer node
+       answering a question this build has not been taught is a fact worth seeing, and inventing a
+       field set for it would not be. */
+    char scope_hex[2 + 2 + 1];
+    cJSON_AddStringToObject(obj, "scope_raw", snprintf_inline(scope_hex, sizeof(scope_hex), "0x%02X", tag));
+}
+
 static void node_json_kvr(node_state_t *st, cJSON *obj, const uint8_t type, const uint8_t *kvbuf, const size_t kvlen) {
+    if (type == IOTDATA_NODE_TLV_CONTENT) {
+        node_json_content(obj, kvbuf, kvlen);
+        return;
+    }
     if (type == IOTDATA_NODE_TLV_CONFIG) {
         node_json_config(obj, kvbuf, kvlen);
+        return;
+    }
+    if (type == IOTDATA_NODE_TLV_SETTINGS) {
+        node_json_settings(obj, kvbuf, kvlen);
         return;
     }
     size_t cur = 0;
@@ -554,11 +787,16 @@ static void node_publish_from(node_state_t *st, const uint16_t station, const ui
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static bool node_report_paged(node_state_t *st, const uint8_t type, const uint8_t scope, iotdata_node_partial_t *partial) {
+static bool node_report_paged(node_state_t *st, const uint8_t type, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *partial) {
     iotdata_node_partial_begin(partial, iotdata_node_sequence(st->inode));
-    const int kvlen = node_build(st, type, st->_buffer_kv, sizeof(st->_buffer_kv), scope, partial);
-    if (kvlen < 0) /* not 0: an empty payload is a legitimate report */
+    /* The room a TLV value has (X2) and the one dispatch (X1). A page this layer publishes is not
+       encoded here, but it is still a report, so it is built to the size a report may be. */
+    const size_t room = iotdata_node_value_room(IOTDATA_MAX_PACKET_SIZE, partial != NULL);
+    const int kvlen = iotdata_node_build(st->inode, type, st->_buffer_kv, room < sizeof(st->_buffer_kv) ? room : sizeof(st->_buffer_kv), sel, sellen, partial);
+    if (kvlen < 0) { /* not 0: an empty payload is a legitimate report */
+        st->stat_reports_failed++;
         return false;
+    }
     st->stat_reports++;
     node_publish_from(st, iotdata_node_station(st->inode), type, st->_buffer_kv, (size_t)kvlen, iotdata_node_partial_needed(partial) ? partial : NULL);
     iotdata_node_partial_sent(partial);
@@ -567,8 +805,15 @@ static bool node_report_paged(node_state_t *st, const uint8_t type, const uint8_
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* One chunk, with the SUBJECT's selection -- see iotdata_node_build_fn for what the bytes mean. */
+static bool node_report_select(node_state_t *st, const uint8_t type, const uint8_t *const sel, const uint8_t sellen) {
+    return node_report_paged(st, type, sel, sellen, &(iotdata_node_partial_t){ 0 });
+}
+
+/* The convenience for the subjects whose selection is one scope byte; 0 travels as NO selection,
+   which the seam defines as the same answer. */
 static bool node_report_scoped(node_state_t *st, const uint8_t type, const uint8_t scope) {
-    return node_report_paged(st, type, scope, &(iotdata_node_partial_t){ 0 });
+    return node_report_select(st, type, (scope != 0u) ? &scope : NULL, (scope != 0u) ? 1u : 0u);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -623,8 +868,8 @@ static void node_process_control(node_state_t *st, const uint8_t *kvbuf, const s
             const uint8_t subject = val[0];
             if (iotdata_node_tlv_is_reportable(subject)) {
                 st->stat_requests++;
-                const uint8_t scope = (subject == IOTDATA_NODE_TLV_STATUS && vlen >= 2) ? val[1] : 0u;
-                if (!node_report_scoped(st, subject, scope))
+                /* VERBATIM: what the selection means is the subject's. */
+                if (!node_report_select(st, subject, (vlen > 1u) ? val + 1 : NULL, (uint8_t)(vlen - 1u)))
                     PRINTF_INFO("node: request for %s -- nothing to report\n", iotdata_node_tlv_name(subject) ? iotdata_node_tlv_name(subject) : "?");
             } else {
                 st->stat_unknown++;
@@ -698,7 +943,15 @@ static bool node_send_down(node_state_t *st, const uint8_t *kvbuf, const size_t 
                replaced "a gateway does not act on broadcasts" with the same model every other
                node uses. */
             (void)iotdata_node_down_acted(&st->acted, buf, len, hw_time_ms());
-            const iotdata_node_down_ev_t ev = iotdata_node_down_offer(&st->down, target, buf, len, h, 0u /* the gateway does not model its own air rate: 0 means "assume it fits" */, hw_time_ms());
+            /* WHAT THIS FRAME IS ABOUT, where it is about anything: a CONTENT manifest is a
+               re-statement of one object, so it carries that object's id as a TOPIC and the hold
+               table counts re-statements per station against it. Derived HERE rather than asked of
+               every caller, because this function is the one place that has both the TLV type and
+               the value, and a caller that forgot would silently lose the bound (NOTES_CONTENT
+               §16.2). A revocation is excluded by the helper -- it must always get through. */
+            const uint32_t topic = iotdata_node_down_topic_of(tlv, kvbuf, kvlen);
+            const iotdata_node_down_ev_t ev
+                = iotdata_node_down_offer_topic(&st->down, target, buf, len, h, 0u /* the gateway does not model its own air rate: 0 means "assume it fits" */, topic, hw_time_ms());
             PRINTF_INFO("node: down -> %03" PRIX16 " (%zu bytes, %s, %s)\n", target, len, iotdata_node_down_ev_name(ev), iotdata_node_tlv_name(tlv) ? iotdata_node_tlv_name(tlv) : "?");
             ok = st->tx(buf, (int)len);
         }
@@ -892,9 +1145,12 @@ static void node_tick(node_state_t *const st, const uint32_t now_ms) {
 
 /* Where a CONTENT TLV goes. Separate from node_begin() because the offers table is set up after
    it, for the reason gateway_content_attach() gives. */
-__attribute__((unused)) static void node_content_attach(node_state_t *const st, const node_content_handler_t fn) {
-    if (st)
+__attribute__((unused)) static void node_content_attach(node_state_t *const st, const node_content_handler_t fn, const node_inventory_fn inventory, const node_content_status_fn content_status) {
+    if (st) {
         st->content = fn;
+        st->inventory = inventory;
+        st->content_status = content_status;
+    }
 }
 
 static void node_settings_attach(node_state_t *st, iotdata_node_settings_t *settings, iotdata_node_state_t *state) {
@@ -924,6 +1180,9 @@ static bool node_begin(node_state_t *st, iotdata_node_t *const inode, const iotd
     st->control_actions_count = control_actions_count;
     st->start_time = hw_clock();
     iotdata_node_down_init(&st->down, pool);
+    /* WHOSE BUILDERS (X1): said here, in begin(), because this layer has its own answers whether or
+       not it has settings yet -- node_settings_attach() runs later and most callers skip it. */
+    iotdata_node_build_attach(st->inode, node_build_table, st);
     snprintf(st->topic_from, sizeof(st->topic_from), "%s" IOTDATA_NODE_MQTT_MANAGE_TOPIC_FROM, topic_prefix);
     PRINTF_INFO("node: station=%03" PRIX16 ", responses on %s/<station>\n", iotdata_node_station(st->inode), st->topic_from);
     return true;
