@@ -225,7 +225,7 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
            from a second copy of the rule -- this is one of the three status builders X1 is about,
            and the one fact they must not disagree on is whether this node can keep anything. */
         s.has_persist = _iotdata_node_persist_status(st->state, &s.persist);
-        if (iotdata_node_status_encode(&kv, &s, scope, keys, keylen) < 0)
+        if (iotdata_node_status_encode(&s, &kv, scope, keys, keylen) < 0)
             return -1;
     }
     if (st->table_count && st->table_row) {
