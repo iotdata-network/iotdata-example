@@ -143,6 +143,7 @@ __attribute__((format(printf, 3, 4))) static void _log_write(FILE *const to, con
 #include "d_common.h"
 #include "d_format.h"
 #include "d_module_version_linux.h"
+#include "d_firmware_linux.h"
 #define BUFFER_LOCK_TYPE       pthread_mutex_t
 #define BUFFER_LOCK_INIT(l)    pthread_mutex_init((l), NULL)
 #define BUFFER_LOCK_ACQUIRE(l) pthread_mutex_lock(l)
@@ -491,7 +492,7 @@ int main(int argc, char *argv[]) {
     PRINTF_INFO("starting (iotdata gateway: variants=%d, features=mesh,dedup,stats,mqtt)\n", IOTDATA_VARIANT_MAPS_COUNT);
 
     iotdata_node_version_caps_init(&state->iotd_caps);
-    iotdata_node_version_caps_add(&state->iotd_caps, IOTDATA_NODE_VERSION_CAPS_RADIO, state->lora_config.module == LORA_MODULE_USB ? IOTDATA_NODE_VERSION_RADIO_E22_USB : IOTDATA_NODE_VERSION_RADIO_E22_DIP);
+    iotdata_node_version_caps_add(&state->iotd_caps, IOTDATA_NODE_VERSION_CAPS_RADIO, IOTDATA_NODE_VERSION_RADIO_E22);
     char vbuf[IOTDATA_NODE_VERSION_STR_MAX + 1];
     PRINTF_INFO("version: %s\n", iotdata_node_version_str(vbuf, sizeof(vbuf), &(const iotdata_node_version_t){ .caps = &state->iotd_caps }));
     if (!iotdata_node_version_stamp_is_real())

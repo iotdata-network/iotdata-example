@@ -41,6 +41,7 @@ static void test_e22_printf_stub(const char *format, ...) {
 #include "d_common.h"
 #include "d_format.h"
 #include "d_module_version_linux.h"
+#include "d_firmware_linux.h"
 #include "d_console_linux.h"
 
 /* The pool as the gateway really builds it: locked, because the gateway is not single-threaded.
@@ -114,6 +115,7 @@ typedef struct {
 #include "iotdata_node_settings.h"
 #include "iotdata_node_firmware.h" /* the node subject resolves ROLLBACK through it */
 #include "iotdata_node_runtime.h"
+#include "iotdata_node_schedule.h"
 #define STATE_NODE_TAG 0xB1E28004UL
 /* The station's identity, shared by the mesh exactly as iotdata_gateway.c shares it. No datastore
    behind it: an unpersisted node still counts, it just starts from 0 after a restart. */
@@ -2518,7 +2520,7 @@ static bool test_content_volume_json(void) {
                                                    .space_free_bytes = 65536u,
                                                    .has_space = true,
                                                    .persistent = true } };
-    ASSERT(iotdata_node_status_pack(&b, &s, IOTDATA_NODE_STATUS_SCOPE_CONTENT) > 0);
+    ASSERT(iotdata_node_status_encode(&b, &s, IOTDATA_NODE_STATUS_SCOPE_CONTENT, NULL, 0) > 0);
 
     cJSON *const root = cJSON_CreateObject();
     ASSERT(root != NULL);
@@ -2550,7 +2552,7 @@ static bool test_content_volume_json(void) {
     iotdata_kvr_init(&b, kv, sizeof(kv));
     iotdata_node_status_t q = s;
     q.content.has_space = false;
-    ASSERT(iotdata_node_status_pack(&b, &q, IOTDATA_NODE_STATUS_SCOPE_CONTENT) > 0);
+    ASSERT(iotdata_node_status_encode(&b, &q, IOTDATA_NODE_STATUS_SCOPE_CONTENT, NULL, 0) > 0);
     cJSON *const r2 = cJSON_CreateObject();
     node_json_kvr(NULL, r2, IOTDATA_NODE_TLV_STATUS, kv, b.len);
     char *const o2 = cJSON_PrintUnformatted(r2);
@@ -2581,12 +2583,12 @@ static bool test_content_volume_json(void) {
  */
 static bool test_content_inventory_json(void) {
     uint8_t val[IOTDATA_TLV_VALUE_MAX];
-    size_t at = iotdata_content_header_pack(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL);
+    size_t at = iotdata_content_header_encode(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL);
     ASSERT(at == IOTDATA_CONTENT_HEADER_SIZE);
     const iotdata_content_inventory_item_t e = {
         .id = 0x001003u, .state = IOTDATA_CONTENT_STATE_FETCHING, .flags = IOTDATA_CONTENT_INVENTORY_FLAG_PERSISTENT, .size = 448u, .held = 96u, .since_s = 7u
     };
-    at += iotdata_content_inventory_item_pack(&val[at], sizeof(val) - at, &e);
+    at += iotdata_content_inventory_item_encode(&val[at], sizeof(val) - at, &e);
 
     cJSON *root = cJSON_CreateObject();
     ASSERT(root != NULL);
@@ -2609,10 +2611,10 @@ static bool test_content_inventory_json(void) {
 
     /* THE MANIFESTS SCOPE: whole manifest values, nested, rendered by the same function that
        renders an advertisement because they are the same bytes. */
-    at = iotdata_content_header_pack(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, 0x001003u);
+    at = iotdata_content_header_encode(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, 0x001003u);
     const iotdata_content_manifest_t m = { .id = 0x001003u, .generation = 5u, .size = 448u, .hash = 0xABCDEF0123456789u, .sig_id = IOTDATA_CONTENT_SIG_NONE,
                                            .expiry_m = 60u, .encoding = 0x10u, .name = "image-0.9.11" };
-    at += iotdata_content_manifest_pack(&val[at], sizeof(val) - at, &m);
+    at += iotdata_content_manifest_encode(&val[at], sizeof(val) - at, &m);
     root = cJSON_CreateObject();
     ASSERT(root != NULL);
     node_json_kvr(NULL, root, IOTDATA_NODE_TLV_CONTENT, val, at);
@@ -2636,7 +2638,7 @@ static bool test_content_inventory_json(void) {
     /* AND A HEADER ALONE IS AN ANSWER: an empty array, which is "I hold nothing" -- distinguishable
        from a node that never replied, which is the whole reason the builder answers rather than
        refusing. */
-    at = iotdata_content_header_pack(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL);
+    at = iotdata_content_header_encode(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL);
     root = cJSON_CreateObject();
     node_json_kvr(NULL, root, IOTDATA_NODE_TLV_CONTENT, val, at);
     out = cJSON_PrintUnformatted(root);
@@ -2647,8 +2649,8 @@ static bool test_content_inventory_json(void) {
     /* A SET (§15 step 3). The header cannot name two objects, so it says SET -- and this is the
        case a consumer must not read as a node's whole inventory, which is why `selection` is
        published for every answer rather than only when there is an id to go with it. */
-    at = iotdata_content_header_pack(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_SET);
-    at += iotdata_content_inventory_item_pack(&val[at], sizeof(val) - at, &e);
+    at = iotdata_content_header_encode(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_SET);
+    at += iotdata_content_inventory_item_encode(&val[at], sizeof(val) - at, &e);
     root = cJSON_CreateObject();
     node_json_kvr(NULL, root, IOTDATA_NODE_TLV_CONTENT, val, at);
     out = cJSON_PrintUnformatted(root);
@@ -2706,7 +2708,7 @@ static bool test_version_report_as_the_monitor_sees_it(void) {
 
     iotdata_node_version_caps_t caps;
     memset(&caps, 0, sizeof(caps));
-    (void)iotdata_node_version_caps_add(&caps, IOTDATA_NODE_VERSION_CAPS_RADIO, IOTDATA_NODE_VERSION_RADIO_E22_USB);
+    (void)iotdata_node_version_caps_add(&caps, IOTDATA_NODE_VERSION_CAPS_RADIO, IOTDATA_NODE_VERSION_RADIO_E22);
     (void)iotdata_node_version_caps_add(&caps, IOTDATA_NODE_VERSION_CAPS_FEATURES, IOTDATA_NODE_VERSION_FEATURE_MESH | IOTDATA_NODE_VERSION_FEATURE_BLACKBOX);
     (void)iotdata_node_version_caps_add(&caps, IOTDATA_NODE_VERSION_CAPS_PROPRIETARY, 0x008); /* a bit with no name */
 
@@ -2714,7 +2716,7 @@ static bool test_version_report_as_the_monitor_sees_it(void) {
     iotdata_kvr_t b;
     iotdata_kvr_init(&b, kv, sizeof(kv));
     const iotdata_node_version_t self = { .caps = &caps };
-    ASSERT(iotdata_node_version_pack(&b, &self) > 0);
+    ASSERT(iotdata_node_version_encode(&b, &self, NULL, 0) > 0);
 
     cJSON *const root = cJSON_CreateObject();
     node_json_kvr(&ns, root, IOTDATA_NODE_TLV_VERSION, kv, b.len);
@@ -2731,7 +2733,10 @@ static bool test_version_report_as_the_monitor_sees_it(void) {
     /* capabilities decoded, not hex */
     ASSERT(strstr(out, "\"capabilities\"") != NULL);
     /* rendered in the order the categories were declared, bits low-to-high within one */
-    ASSERT(strstr(out, "radio/e22-usb,mesh,bbox,proprietary/0x008") != NULL);
+    /* `e22', not `e22-usb': the USB and DIP variants left the radio registry on 2026-11-26. The bit
+       this test SETS is unchanged (RADIO_E22, 0x001) -- only the name it renders under moved, which
+       is exactly the kind of drift this assertion exists to catch. */
+    ASSERT(strstr(out, "radio/e22,mesh,bbox,proprietary/0x008") != NULL);
     /* and the raw entries travel too, so a newer registry can decode what this one could not */
     ASSERT(strstr(out, "\"category\":\"radio\"") != NULL);
     ASSERT(strstr(out, "\"entries\"") != NULL);
@@ -4227,8 +4232,65 @@ static bool test_control_over_the_air_reaches_the_same_handler(void) {
     return true;
 }
 
+/* A QUALIFIED REQUEST, THROUGH THE GATEWAY'S OWN ENTRY TABLE -- which is the device the control
+ * tool actually talks to, and whose builders are its own rather than the runtime's. The arriving
+ * selection is the bytes after the subject (node_process_control reads them, the dispatch carries
+ * them) and this is the half that answers them.
+ *
+ * BEFORE THIS, THE SELECTION WAS DISCARDED HERE: node_entry_version did (void)sel, so a manager
+ * asking for one field got the whole identity -- which looks like a correct answer, and is why
+ * this asserts on WHICH KEYS came back rather than on a report having been produced at all. */
+static uint32_t gw_version_keys(node_state_t *const ns, const uint8_t *const sel, const uint8_t sellen) {
+    uint8_t buf[IOTDATA_TLV_VALUE_MAX];
+    const int n = node_entry_version(ns, buf, sizeof(buf), sel, sellen, NULL);
+    uint32_t keys = 0;
+    if (n > 0) {
+        size_t cur = 0;
+        uint8_t key, vlen;
+        const uint8_t *val;
+        while (iotdata_kvr_next(buf, (size_t)n, &cur, &key, &val, &vlen))
+            keys |= (uint32_t)1u << key;
+    }
+    /* THE IMAGE KEY IS THE PLATFORM'S BUSINESS AND NOT THE SELECTION'S: a host that cannot hash
+       its own image omits it, so it is masked out rather than asserted either way. */
+    return keys & ~(uint32_t)(1u << IOTDATA_NODE_VERSION_IMAGE);
+}
+
+static bool test_version_request_honours_the_key_selection(void) {
+    process_state_t ps;
+    mesh_state_t ms;
+    static stat_state_t ss;
+    mesh_node_test_state(&ps, &ms, &ss);
+    node_state_t *const ns = ps.state_node;
+    iotdata_node_init(&t_inode, 0x0001, NULL, 0u);
+    ns->inode = &t_inode;
+
+#define KB(k) ((uint32_t)1u << (k))
+    const uint32_t whole = KB(IOTDATA_NODE_VERSION_HARDWARE) | KB(IOTDATA_NODE_VERSION_FIRMWARE) | KB(IOTDATA_NODE_VERSION_SOFTWARE) | KB(IOTDATA_NODE_VERSION_SERIAL);
+    /* no selection: the whole identity, which is what every unqualified request has always got */
+    ASSERT_EQ_INT((int)gw_version_keys(ns, NULL, 0), (int)whole);
+
+    const uint8_t serial[1] = { IOTDATA_NODE_VERSION_SERIAL };
+    ASSERT_EQ_INT((int)gw_version_keys(ns, serial, 1), (int)KB(IOTDATA_NODE_VERSION_SERIAL));
+
+    const uint8_t two[2] = { IOTDATA_NODE_VERSION_SERIAL, IOTDATA_NODE_VERSION_HARDWARE };
+    ASSERT_EQ_INT((int)gw_version_keys(ns, two, 2), (int)(KB(IOTDATA_NODE_VERSION_SERIAL) | KB(IOTDATA_NODE_VERSION_HARDWARE)));
+
+    /* A KEY THIS GATEWAY HAS NOTHING FOR is an empty report and still a report: no caps are
+       attached in this fixture, so the answer is zero pairs rather than silence or a refusal. */
+    const uint8_t caps[1] = { IOTDATA_NODE_VERSION_CAPABILITIES };
+    ASSERT_EQ_INT((int)gw_version_keys(ns, caps, 1), 0);
+
+    /* and a key that is not one at all is the same empty answer, with nothing guessed */
+    const uint8_t nonsense[1] = { 0x7F };
+    ASSERT_EQ_INT((int)gw_version_keys(ns, nonsense, 1), 0);
+#undef KB
+    return true;
+}
+
 int main(void) {
     setbuf(stdout, NULL);
+
 
     BUFFER_POOL_INIT(t_pool, TEST_POOL_COUNT, TEST_FRAME_MAX + 8, 0);
 
@@ -4344,6 +4406,7 @@ int main(void) {
     RUN_TEST(text_values_still_render_as_strings);
     RUN_TEST(version_report_as_the_monitor_sees_it);
     RUN_TEST(control_over_the_air_reaches_the_same_handler);
+    RUN_TEST(version_request_honours_the_key_selection);
     RUN_TEST(mesh_node_table_report);
     RUN_TEST(mesh_node_table_walks_peers_densely);
     RUN_TEST(mesh_node_status_absent_when_mesh_off);

@@ -114,18 +114,56 @@ typedef struct {
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static int node_build_version(const node_state_t *st, uint8_t *buf, const size_t size) {
+static int node_build_version(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
-    return iotdata_node_version_pack(&kv, &(const iotdata_node_version_t){ .caps = st->caps });
+    return iotdata_node_version_encode(&kv, &(const iotdata_node_version_t){ .caps = st->caps }, sel, sellen);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* RECEIVE: WHAT THIS NODE WILL LISTEN FOR, and H1's own half of it (2026-11-26). Two of its four
+ * TWO KEYS HAVE ANYTHING TO SAY HERE: the window LENGTH and the content KINDS this node accepts,
+ * both read from the settings block.
+ *
+ * NOT DELAY_S, AND NOT BECAUSE IT IS UNINTERESTING -- "when can I reach you?" is the one question
+ * no other subject answers, and iotdata_node_window_delay_s() answers it on an END DEVICE. This is
+ * a LAYER: it keeps its state in its own struct and never calls iotdata_node_attach(), so its inner
+ * node has no parameters and none of the window machinery runs on it. It is an always-on router
+ * with no window to be outside of, so there is no delay, and the accessor says so rather than
+ * guessing. The call stays because the fact is the accessor's to state, not this builder's.
+ *
+ * NOR TYPES, because no node stores an accepted-TYPES mask (E2/U2). Asking for either is an EMPTY
+ * report, which is an answer.
+ *
+ * THE RULE STILL NEVER FIRES: a REQUEST is answered here, while the scheduler skips RECEIVE's rule
+ * because that rule is a window SPECIFICATION (_iotdata_node_sched_is_specification). Both halves
+ * are H1 and neither works without the other. */
+static int node_build_receive(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *sel, const size_t sellen) {
+    iotdata_kvr_t kv;
+    iotdata_kvr_init(&kv, buf, size);
+    if (st->settings != NULL) {
+        if (iotdata_node_select_has_key(sel, sellen, IOTDATA_NODE_RECEIVE_DURATION_S)) {
+            const uint16_t duration_s = iotdata_node_settings_window_s(st->settings);
+            if (duration_s != 0u)
+                iotdata_kvr_add_u16(&kv, IOTDATA_NODE_RECEIVE_DURATION_S, duration_s);
+        }
+        if (iotdata_node_select_has_key(sel, sellen, IOTDATA_NODE_RECEIVE_KINDS)) {
+            const uint16_t kinds = iotdata_node_settings_kinds(st->settings);
+            if (kinds != (uint16_t)IOTDATA_CONTENT_KINDS_ANY)
+                iotdata_kvr_add_u16(&kv, IOTDATA_NODE_RECEIVE_KINDS, kinds);
+        }
+    }
+    uint32_t delay_s = 0;
+    if (iotdata_node_select_has_key(sel, sellen, IOTDATA_NODE_RECEIVE_DELAY_S) && st->inode != NULL && iotdata_node_window_delay_s(st->inode, &delay_s))
+        iotdata_kvr_add_u32(&kv, IOTDATA_NODE_RECEIVE_DELAY_S, (delay_s > (uint32_t)IOTDATA_NODE_RECEIVE_DELAY_S_MAX) ? (uint32_t)IOTDATA_NODE_RECEIVE_DELAY_S_MAX : delay_s);
+    return kv.overflow ? -1 : (int)kv.len;
+}
+
 static int node_build_settings(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
-    return st->settings ? iotdata_node_settings_pack(&kv, st->settings, sel, sellen) : (kv.overflow ? -1 : (int)kv.len);
+    return st->settings ? iotdata_node_settings_encode(st->settings, &kv, sel, sellen) : (kv.overflow ? -1 : (int)kv.len);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -136,22 +174,29 @@ static int node_build_settings(const node_state_t *st, uint8_t *buf, const size_
    produce none" is an answer. Its compiled-in variant table is full, but that table is what it can
    DECODE from everybody else, which is a different question and must not be answered here; the
    mesh variant it speaks is not a telemetry variant either. A node that does produce telemetry
-   calls iotdata_node_variant_pack() instead (iotdata_node_variant.h). */
+   calls iotdata_node_variant_encode() instead (iotdata_node_variant.h). */
 static int node_build_variant(__attribute__((unused)) const node_state_t *st, uint8_t *buf, const size_t size) {
-    return iotdata_node_variant_pack_none(buf, size);
+    return iotdata_node_variant_encode_none(buf, size);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static int node_build_control(const node_state_t *st, uint8_t *buf, const size_t size) {
+static int node_build_control(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
-    return iotdata_node_control_pack(&kv, &(const iotdata_node_control_report_t){ .actions = st->control_actions, .actions_count = st->control_actions_count });
+    return iotdata_node_control_encode(&kv, &(const iotdata_node_control_report_t){ .actions = st->control_actions, .actions_count = st->control_actions_count }, sel, sellen);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t scope, iotdata_node_partial_t *const partial) {
+static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *const sel, const uint8_t sellen, iotdata_node_partial_t *const partial) {
+    /* `[scope][key]*', which is the shape STATUS has because it is the subject with BOTH: its six
+       GROUPS are a coarser unit than its forty KEYS, and a rule narrows by the coarser one (the
+       scheduler projects a scope byte and no keys, so `keylen' is 0 and nothing below narrows).
+       A request may give neither, the scope alone, or the scope and then keys. */
+    const uint8_t scope = (sellen > 0u) ? sel[0] : 0u;
+    const uint8_t *const keys = (sellen > 1u) ? sel + 1 : NULL;
+    const size_t keylen = (sellen > 1u) ? (size_t)(sellen - 1u) : 0u;
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
     const uint32_t cursor = (partial) ? partial->cursor : 0u;
@@ -180,13 +225,15 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
            from a second copy of the rule -- this is one of the three status builders X1 is about,
            and the one fact they must not disagree on is whether this node can keep anything. */
         s.has_persist = _iotdata_node_persist_status(st->state, &s.persist);
-        if (iotdata_node_status_pack(&kv, &s, scope) < 0)
+        if (iotdata_node_status_encode(&kv, &s, scope, keys, keylen) < 0)
             return -1;
     }
     if (st->table_count && st->table_row) {
         while (ti < IOTDATA_NODE_STATUS_TABLE_COUNT && !more) {
             const iotdata_node_status_table_t *const t = &iotdata_node_status_tables[ti];
-            if ((scope & t->scope) != 0) {
+            /* A TABLE IS ONE KEY, so a key list narrows the row walk exactly as it narrows the
+               scalars: `stat all node-peers-entry' is the rows without the forty fields around them. */
+            if ((scope & t->scope) != 0 && iotdata_node_select_has_key(keys, keylen, t->entry)) {
                 const uint8_t count = st->table_count(t->entry), width = t->width;
                 for (; ri < count; ri++) {
                     uint8_t row[IOTDATA_NODE_STATUS_ENTRY_MAX] = { 0x00 };
@@ -231,8 +278,13 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
    share -- NOT kvr, because a config id is 12 bits and a kvr key is 8. Nothing is attached yet, so
    this reports EMPTY: the gateway's own settings still live in its .cfg file. An empty report is an
    answer, and the truthful one until that migration happens. */
-static int node_build_config(const node_state_t *st, uint8_t *buf, const size_t size, iotdata_node_partial_t *partial) {
-    return (st->config_build) ? st->config_build(buf, size, partial) : 0;
+/* `[scope][id:u16]*' at CONFIG's own unit width: a row is addressed by a TWELVE-BIT id and not by
+   an 8-bit key, so the selection is a list of u16s. This layer never read the SCOPE at all -- a
+   gateway's own config is small and it has no WRITTEN half of its own -- and the ids are new. */
+static int node_build_config(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *partial) {
+    const uint8_t *const ids = (sellen > 1u) ? sel + 1 : NULL;
+    const size_t idlen = (sellen > 1u) ? (size_t)(sellen - 1u) : 0u;
+    return (st->config_build) ? st->config_build(buf, size, partial, ids, idlen) : 0;
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -279,10 +331,8 @@ static int node_build_diagnostics(node_state_t *st, uint8_t *buf, const size_t s
  * scope it does not know with a refusal rather than an empty value.
  */
 static int node_entry_version(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
-    (void)sel;
-    (void)sellen;
-    (void)p;
-    return node_build_version((node_state_t *)ctx, buf, size);
+    (void)p; /* an identity fits one frame -- six keys, the widest of them sixteen bytes */
+    return node_build_version((node_state_t *)ctx, buf, size, sel, sellen);
 }
 static int node_entry_variant(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
     (void)sel;
@@ -294,15 +344,13 @@ static int node_entry_control(void *ctx, uint8_t *buf, const size_t size, const 
     (void)sel;
     (void)sellen;
     (void)p;
-    return node_build_control((node_state_t *)ctx, buf, size);
+    return node_build_control((node_state_t *)ctx, buf, size, sel, sellen);
 }
 static int node_entry_status(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
-    return node_build_status((node_state_t *)ctx, buf, size, iotdata_node_select_scope(sel, sellen), p);
+    return node_build_status((node_state_t *)ctx, buf, size, sel, sellen, p);
 }
 static int node_entry_config(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
-    (void)sel;
-    (void)sellen;
-    return node_build_config((node_state_t *)ctx, buf, size, p);
+    return node_build_config((node_state_t *)ctx, buf, size, sel, sellen, p);
 }
 static int node_entry_diagnostics(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
     (void)sel;
@@ -326,6 +374,10 @@ static int node_entry_content(void *ctx, uint8_t *buf, const size_t size, const 
        set. The one reader is the inventory builder (§15). */
     return st->inventory(buf, size, sel, sellen, p);
 }
+static int node_entry_receive(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, __attribute__((unused)) iotdata_node_partial_t *p) {
+    return node_build_receive((node_state_t *)ctx, buf, size, sel, sellen);
+}
+
 static int node_entry_settings(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
     (void)p;
     /* STRAIGHT THROUGH: SETTINGS' selection is a list of keys, not a scope. */
@@ -333,7 +385,8 @@ static int node_entry_settings(void *ctx, uint8_t *buf, const size_t size, const
 }
 
 static const iotdata_node_build_fn node_build_table[IOTDATA_NODE_TLV_SYSTEM_COUNT] = {
-    /* IOTDATA_NODE_TLV_RECEIVE: the one deliberate hole, H1's to fill */
+    /* RECEIVE: FILLED 2026-11-26 -- H1, closed, and it needed the scheduler half too */
+    [IOTDATA_NODE_TLV_RECEIVE] = node_entry_receive,
     [IOTDATA_NODE_TLV_VERSION] = node_entry_version,
     [IOTDATA_NODE_TLV_VARIANT] = node_entry_variant,
     [IOTDATA_NODE_TLV_CONTROL] = node_entry_control,
@@ -560,7 +613,7 @@ static void node_json_content_manifest(cJSON *const o, const iotdata_content_man
 static void node_json_content(cJSON *const obj, const uint8_t *const val, const size_t vlen) {
     uint8_t kind = 0, tag = 0;
     uint32_t id = 0;
-    if (!iotdata_content_header_parse(val, vlen, &kind, &tag, &id)) {
+    if (!iotdata_content_header_decode(val, vlen, &kind, &tag, &id)) {
         cJSON_AddStringToObject(obj, "error", "short: not even a content header");
         return;
     }
@@ -585,7 +638,7 @@ static void node_json_content(cJSON *const obj, const uint8_t *const val, const 
         /* ONE MANIFEST PER TLV (§3), so this is an advertisement rather than a listing -- and the
            same renderer serves the nested entries below, because it is the same bytes. */
         iotdata_content_manifest_t m;
-        if (iotdata_content_manifest_parse(val, vlen, &m))
+        if (iotdata_content_manifest_decode(val, vlen, &m))
             node_json_content_manifest(obj, &m);
         return;
     }
@@ -622,7 +675,7 @@ static void node_json_content(cJSON *const obj, const uint8_t *const val, const 
     if (tag == IOTDATA_NODE_CONTENT_SCOPE_ITEMS) {
         cJSON *const arr = cJSON_AddArrayToObject(obj, "items");
         iotdata_content_inventory_item_t e;
-        for (uint8_t i = 0; arr != NULL && iotdata_content_inventory_item_parse(val, vlen, i, &e); i++) {
+        for (uint8_t i = 0; arr != NULL && iotdata_content_inventory_item_decode(val, vlen, i, &e); i++) {
             cJSON *const o = cJSON_CreateObject();
             if (o == NULL)
                 break;
@@ -668,9 +721,9 @@ static void node_json_kvr(node_state_t *st, cJSON *obj, const uint8_t type, cons
         if (!name)
             name = snprintf_inline(namebuf, sizeof(namebuf), "0x%02X", key);
         const uint8_t width = iotdata_node_tlv_key_width(type, key);
-        if (type == IOTDATA_NODE_TLV_VERSION && iotdata_node_version_json_key(obj, name, key, val, vlen)) {
+        if (type == IOTDATA_NODE_TLV_VERSION && iotdata_node_version_decode_json(obj, name, key, val, vlen)) {
             // empty
-        } else if (type == IOTDATA_NODE_TLV_STATUS && iotdata_node_status_json_key(obj, name, key, val, vlen)) {
+        } else if (type == IOTDATA_NODE_TLV_STATUS && iotdata_node_status_decode_json(obj, name, key, val, vlen)) {
             /* A variant pair carries its variant number inside the value, so render it under that
                number rather than under the key -- "variant"/"names" repeated would collide. The slots
                are rendered as slots: a hex blob says nothing about which field sits where, and an
@@ -686,7 +739,7 @@ static void node_json_kvr(node_state_t *st, cJSON *obj, const uint8_t type, cons
                     if (key == IOTDATA_NODE_VARIANT_ENTRY) {
                         cJSON *const slots = cJSON_AddArrayToObject(ent, "fields");
                         if (slots) {
-                            const size_t n = iotdata_node_variant_decode(val, vlen);
+                            const size_t n = iotdata_node_variant_decode_entry(val, vlen);
                             for (size_t i = 0; i < n; i++) {
                                 const uint16_t id = iotdata_node_variant_field_at(val, vlen, i);
                                 cJSON_AddItemToArray(slots, id == IOTDATA_NODE_VARIANT_FIELD_NONE ? cJSON_CreateNull() : cJSON_CreateNumber((double)id));
@@ -828,9 +881,9 @@ static bool node_report(node_state_t *st, const uint8_t type) {
    node_build() above and published to MQTT, not by the runtime's own dispatch over an
    iotdata_node_t. See iotdata_node_schedule_report_fn. Returns whether a frame actually went,
    because a refused one must leave the rule owed. */
-static bool node_schedule_report(void *const ctx, const uint8_t subject, const uint8_t scope, const uint32_t now_ms) {
+static bool node_schedule_report(void *const ctx, const uint8_t subject, const uint8_t *const sel, const uint8_t sellen, const uint32_t now_ms) {
     (void)now_ms; /* a gateway's report goes to a broker: nothing on this path is paced by the air */
-    return node_report_scoped((node_state_t *)ctx, subject, scope);
+    return node_report_select((node_state_t *)ctx, subject, sel, sellen);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -1146,28 +1199,26 @@ static void node_tick(node_state_t *const st, const uint32_t now_ms) {
 /* Where a CONTENT TLV goes. Separate from node_begin() because the offers table is set up after
    it, for the reason gateway_content_attach() gives. */
 __attribute__((unused)) static void node_content_attach(node_state_t *const st, const node_content_handler_t fn, const node_inventory_fn inventory, const node_content_status_fn content_status) {
-    if (st) {
-        st->content = fn;
-        st->inventory = inventory;
-        st->content_status = content_status;
-    }
+    assert(st);
+    st->content = fn;
+    st->inventory = inventory;
+    st->content_status = content_status;
 }
 
 static void node_settings_attach(node_state_t *st, iotdata_node_settings_t *settings, iotdata_node_state_t *state) {
-    if (st) {
-        st->settings = settings;
-        st->state = state;
-        /* WHOSE RULES AND WHOSE EMITTER. The gateway never calls iotdata_node_attach(), so the
-           scheduler cannot reach either through the node's params: it is told, here, once. */
-        iotdata_node_schedule_attach(st->inode, settings, node_schedule_report, st);
-    }
+    assert(st);
+    st->settings = settings;
+    st->state = state;
+    /* WHOSE RULES AND WHOSE EMITTER. The gateway never calls iotdata_node_attach(), so the
+       scheduler cannot reach either through the node's params: it is told, here, once. */
+    iotdata_node_schedule_attach(st->inode, settings, node_schedule_report, st);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
 static bool node_begin(node_state_t *st, iotdata_node_t *const inode, const iotdata_node_version_caps_t *caps, buffer_pool_t *pool, node_tx_handler_t tx, node_control_handler_t control, node_status_mesh_handler_t status_mesh,
                        node_table_count_handler_t table_count, node_table_row_handler_t table_row, const uint8_t *control_actions, const uint8_t control_actions_count, const char *topic_prefix) {
-    assert(pool && tx && topic_prefix);
+    assert(st && pool && tx && topic_prefix);
     st->inode = inode;
     st->caps = caps;
     st->pool = pool;

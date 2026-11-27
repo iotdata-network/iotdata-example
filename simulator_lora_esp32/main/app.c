@@ -75,6 +75,7 @@
 #include "d_common.h"
 #include "d_format.h"
 #include "d_module_version_esp32.h"
+#include "d_firmware_esp32.h"
 #include "d_console_esp32.h"
 #include "d_module_datastore_esp32.h"
 #include "d_module_filestore_esp32.h"
@@ -313,12 +314,12 @@ static iotdata_node_version_caps_t s_caps;
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static int sim_config_build(uint8_t *const buf, const size_t size, iotdata_node_partial_t *const partial) {
-    return iotdata_node_config_pack(buf, size, partial);
+static int sim_config_build(uint8_t *const buf, const size_t size, iotdata_node_partial_t *const partial, const uint8_t *const sel, const size_t sellen) {
+    return iotdata_node_config_encode(buf, size, partial, sel, sellen);
 }
 /* the reply to a write: the rows it named, not the whole table */
 static int sim_config_build_written(uint8_t *const buf, const size_t size) {
-    return iotdata_node_config_pack_written(buf, size);
+    return iotdata_node_config_encode_written(buf, size);
 }
 static bool sim_config_apply(const uint8_t *const buf, const size_t len, bool *const reboot_out) {
     return iotdata_node_config_apply(buf, len, &s_datastore, reboot_out);

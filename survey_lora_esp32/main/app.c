@@ -128,6 +128,7 @@
 #include "d_common.h"
 #include "d_format.h"
 #include "d_module_version_esp32.h"
+#include "d_firmware_esp32.h"
 #include "d_console_esp32.h"
 #include "d_readings.h"
 #include "d_module_datastore_esp32.h"
@@ -201,7 +202,7 @@ static bool on_lora_changed(const iotdata_node_config_row_t *row, const iotdata_
 
 static void _app_node_status(const uint16_t station, iotdata_node_status_t *const out);
 static bool _app_node_transmit(const uint8_t *const packet, const size_t len);
-static int _app_config_build(uint8_t *buf, size_t size, iotdata_node_partial_t *partial);
+static int _app_config_build(uint8_t *buf, size_t size, iotdata_node_partial_t *partial, const uint8_t *sel, size_t sellen);
 static int _app_config_build_written(uint8_t *buf, size_t size);
 static bool _app_config_apply(const uint8_t *buf, size_t len, bool *reboot_out);
 
@@ -317,12 +318,12 @@ static const struct {
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static int _app_config_build(uint8_t *const buf, const size_t size, iotdata_node_partial_t *const partial) {
-    return iotdata_node_config_pack(buf, size, partial);
+static int _app_config_build(uint8_t *const buf, const size_t size, iotdata_node_partial_t *const partial, const uint8_t *const sel, const size_t sellen) {
+    return iotdata_node_config_encode(buf, size, partial, sel, sellen);
 }
 /* the reply to a write: the rows it named, not the whole table */
 static int _app_config_build_written(uint8_t *const buf, const size_t size) {
-    return iotdata_node_config_pack_written(buf, size);
+    return iotdata_node_config_encode_written(buf, size);
 }
 
 static bool _app_config_apply(const uint8_t *const buf, const size_t len, bool *const reboot_out) {

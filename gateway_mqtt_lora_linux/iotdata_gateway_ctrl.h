@@ -367,10 +367,10 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
     cJSON *const root = cJSON_ParseWithLength((const char *)payload, (size_t)len);
     if (root) {
         iotdata_node_control_args_t args;
-        const iotdata_node_control_command_t *const c = iotdata_node_control_from_json(root, &args);
+        const iotdata_node_control_command_t *const c = iotdata_node_control_encode_json(root, &args);
         const cJSON *const jc = cJSON_GetObjectItem(root, "cmd");
         const char *const cmd = (cJSON_IsString(jc) && jc->valuestring) ? jc->valuestring : "";
-        /* A config write is not a command, so it does not come through iotdata_node_control_from_json --
+        /* A config write is not a command, so it does not come through iotdata_node_control_encode_json --
            it is a CONFIG TLV, and it only borrows this path's targeting and staging. */
         /* A survey is a MESH directive, not a node command: it is not addressed to a station and
            it does not travel as a DOWN frame, so it does not belong on the control path above. It
@@ -511,6 +511,17 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                     /* FOR THE TARGETS' REASON, one layer in: a selection cut down to fit would be
                        answered in full, so the answer would describe a question nobody asked (§15). */
                     ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "too many content ids (at most %u)", (unsigned)IOTDATA_NODE_CONTROL_CONTENTS_MAX));
+                    st->stat_req_bad++;
+                } else if (args.keys_overflow) {
+                    ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "too many keys (at most %u)", (unsigned)IOTDATA_NODE_CONTROL_KEYS_MAX));
+                    st->stat_req_bad++;
+                } else if (args.keys_unknown[0] != '\0') {
+                    /* NAMED, NOT COUNTED, and refused rather than dropped: a selection missing a
+                       word is a narrower question that comes back answered in full confidence.
+                       The subject is in the message because the same word can be a key of another
+                       subject -- "image" is both a VERSION key and a STATUS one. */
+                    const char *const subj = iotdata_node_tlv_name(c->subject);
+                    ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "'%s' is not a %s key", args.keys_unknown, (subj != NULL) ? subj : "selectable"));
                     st->stat_req_bad++;
                 } else if (buffer_queue_count(&st->queue) + args.targets_count > CTRL_QUEUE_MAX) {
                     ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "busy: %u staged, no room for %u more", (unsigned)buffer_queue_count(&st->queue), (unsigned)args.targets_count));

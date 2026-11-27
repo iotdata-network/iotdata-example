@@ -71,7 +71,7 @@ static void gateway_content_begin(const uint32_t now_ms, const uint16_t station)
    CHUNKS belong to the transfer, which is not built. */
 static void gateway_content_on_tlv(const uint8_t *const val, const uint8_t vlen, const uint32_t now_ms) {
     uint8_t kind = 0;
-    if (!iotdata_content_header_parse(val, vlen, &kind, NULL, NULL) || kind != IOTDATA_CONTENT_MANIFEST)
+    if (!iotdata_content_header_decode(val, vlen, &kind, NULL, NULL) || kind != IOTDATA_CONTENT_MANIFEST)
         return;
     uint32_t id = 0u;
     const iotdata_node_content_status_t rc = iotdata_node_content_manifest_on_wire(&gateway_offers, &gateway_content, val, vlen, now_ms, &id);

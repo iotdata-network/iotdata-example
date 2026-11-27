@@ -175,17 +175,30 @@ function parseStation(s) {
  *   'scope'    an optional scope word, in that command's own vocabulary
  *   'content'  a content id, required, read as HEX -- §4's ids are (station << 12) | counter and
  *              are only legible that way, which is why this one is not parsed like a station
+ *   'keys'     any number of the subject's own KEY names, or none for all of them. The words are
+ *              NOT checked here: the node's key table is the only place they are defined, and a
+ *              tool with its own copy of a vocabulary is a tool that disagrees with the node after
+ *              the next rename (which is what `make check` exists to catch). A word that is not a
+ *              key comes back as an error naming it.
  */
 const COMMANDS = {
     // --- the system TLVs: one request each --------------------------------------------------
-    'recv': { summary: 'request RECEIVE — when the node is next reachable' },
-    'vers': { summary: 'request VERSION — device firmware, platform, build, serial' },
+    'recv': { summary: 'request RECEIVE — when the node is next reachable', takes: 'keys', keys: 'duration-s | kinds | delay-s | types   (delay-s is the one worth asking: "not open now, open in X")' },
+    'vers': {
+        summary: 'request VERSION — device firmware, platform, build, serial',
+        takes: 'keys',
+        keys: 'hardware | firmware | software | serial | capabilities | image, any number   (default: all six)',
+    },
     'vari': { summary: 'request VARIANT — iotdata variant suite produced' },
-    'ctrl': { summary: 'request CONTROL — supported control operations' },
-    'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope', scopes: 'node | mesh | node-peers | filters | mesh-peers | content | all, comma-separated   (default: node,mesh)   (stations and peers still accepted)' },
+    'ctrl': { summary: 'request CONTROL — supported control operations', takes: 'keys', keys: 'request | control   (request: what you may ASK for; control: what you may TELL it to do)' },
+    'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope+keys', scopes: 'node | mesh | node-peers | filters | mesh-peers | content | all, comma-separated   (default: node,mesh)   (stations and peers still accepted)', keys: 'a scope first, then any of that scope\'s field names (uptime-s, supply-mv, mesh-cost, ...); none means every field' },
     'conf': { summary: "request CONFIG — the device's own settable values" },
     'conf-set': { summary: 'write one or more config values', takes: 'config', config: '<id>:<type>=<value> ...   e.g. 0x051:u8=20 0x042:u32=300000' },
-    'sett': { summary: 'request SETTINGS — the station id and the reporting schedule' },
+    'sett': {
+        summary: 'request SETTINGS — the station id and the reporting schedule',
+        takes: 'keys',
+        keys: 'station | report | total, any number   (default: all)',
+    },
     'sett-set': {
         summary: 'write the station id, or a subject\'s whole reporting rule list',
         takes: 'settings',
@@ -451,6 +464,12 @@ function buildRequest(name, args) {
         const ids = args.slice(1).map((w) => parseContent(name, w));
         if (ids.length === 1) req.content = ids[0];
         else if (ids.length > 1) req.content = ids;
+    } else if (spec.takes === 'keys') {
+        /* ONE WORD PER KEY, travelling as a comma-separated string -- which the node reads either
+           way (a JSON array is accepted too), and a string is what an operator just typed. NO
+           WORDS IS THE UNQUALIFIED REQUEST and sends no `keys` member at all, so `vers` is byte
+           for byte the request it was before keys existed. */
+        if (args.length > 0) req.keys = args.join(',');
     } else if (spec.takes === 'scope' && args[0] !== undefined) req.scope = args[0];
     else if (spec.takes === 'config') req.set = parseConfigAssignments(args);
     else if (spec.takes === 'stations') {
@@ -509,6 +528,7 @@ function usage() {
         if (c.takes === 'content') display.log(`  ${pad}   takes ${c.contents}`);
         if (c.actions) display.log(`  ${pad}   action: ${c.actions}`);
         if (c.scopes) display.log(`  ${pad}   scope: ${c.scopes}`);
+        if (c.keys) display.log(`  ${pad}   keys: ${c.keys}`);
     }
 }
 
