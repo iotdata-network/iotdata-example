@@ -190,7 +190,22 @@ const COMMANDS = {
         keys: 'hardware | firmware | software | serial | capabilities | image, any number   (default: all six)',
     },
     'vari': { summary: 'request VARIANT — iotdata variant suite produced' },
-    'ctrl': { summary: 'request CONTROL — supported control operations', takes: 'keys', keys: 'request | control   (request: what you may ASK for; control: what you may TELL it to do)' },
+    // TWO WORDS SINCE THE REQUEST SPLIT (2026-11-27): `ctrl request` / `ctrl control` used to pick
+    // a half of one inventory, and the halves are two TLVs now -- so `requ` is what you may ASK
+    // and `ctrl` what you may TELL.
+    // AND BOTH TAKE A SUBJECT LIST (same day, second change): their kvr key is the SUBJECT, so a
+    // selection narrows the inventory to the subjects named. `ctrl request` therefore parses once
+    // more and means "what verbs do you have for the REQUEST subject" -- whose answer is none.
+    'requ': {
+        summary: 'request REQUEST — what this node may be ASKED for',
+        takes: 'keys',
+        keys: 'any subject name (version | status | config | settings | content | ...), any number   (default: all askable)',
+    },
+    'ctrl': {
+        summary: 'request CONTROL — what this node may be TOLD to do',
+        takes: 'keys',
+        keys: 'any verb-bearing subject (node | mesh | status | diagnostics | content), any number   (default: all)',
+    },
     'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope+keys', scopes: 'node | mesh | node-peers | filters | mesh-peers | content | all, comma-separated   (default: node,mesh)   (stations and peers still accepted)', keys: 'a scope first, then any of that scope\'s field names (uptime-s, supply-mv, mesh-cost, ...); none means every field' },
     'conf': { summary: "request CONFIG — the device's own settable values" },
     'conf-set': { summary: 'write one or more config values', takes: 'config', config: '<id>:<type>=<value> ...   e.g. 0x051:u8=20 0x042:u32=300000' },
@@ -206,7 +221,7 @@ const COMMANDS = {
             'station=<id> | <subject>=<rules> ...   e.g. station=0xF1B status=on-period:360m,on-change:1m/0x0001\n' +
             '                        a rule is <trigger>[:<n>m][/<scope>[/<specific>]], comma-separated; `never` is a value\n' +
             '                        triggers: at-startup, on-period, on-change, on-event\n' +
-            '                        subjects: receive, version, variant, control, status, config, diagnostics, content, settings\n' +
+            '                        subjects: receive, version, variant, request, control, status, config, diagnostics, content, settings\n' +
             '                        A LIST IS AN ASSIGNMENT, NOT A PATCH: a list that omits a rule removes it.',
     },
     'diag': { summary: 'request DIAGNOSTICS — diagnostic operations and recordings' },

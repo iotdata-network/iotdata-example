@@ -2108,6 +2108,9 @@ static uint16_t ctrl_staged_len(ctrl_state_t *const st) {
 /* Returns the ACTION of the staged command: every command shares the one CONTROL key now, so the
    key alone says nothing and the subject/action pair is what identifies it. Layout is
    [key][vlen][subject][action][args...]. */
+/* THE ACTION OF THE FIRST STAGED ENTRY. Since the subject became the key (2026-11-27) an entry is
+   [key=subject][vlen][action][args...], so the action is data[2] and needs only one byte of value
+   where it used to need two. */
 static bool ctrl_test_take(ctrl_state_t *const st, uint8_t *const key0, uint16_t *const target) {
     uint32_t k = 0;
     const buffer_handle_t h = buffer_queue_take(&st->queue, hw_time_ms(), NULL, &k);
@@ -2115,11 +2118,18 @@ static bool ctrl_test_take(ctrl_state_t *const st, uint8_t *const key0, uint16_t
         return false;
     const uint8_t *const data = buffer_data(st->pool, h);
     if (key0 != NULL)
-        *key0 = (data != NULL && data[1] >= 2) ? data[3] : 0;
+        *key0 = (data != NULL && data[1] >= 1) ? data[2] : 0;
     if (target != NULL)
         *target = (uint16_t)k;
     buffer_unref(st->pool, h);
     return true;
+}
+
+/* WHICH TLV THE DRAIN WOULD PUT IT IN, as the queue tagged it -- the fact the split made testable
+   (2026-11-27): before it there was one answer and nothing to check. */
+static uint8_t ctrl_staged_tag(ctrl_state_t *const st) {
+    uint8_t tag = 0;
+    return buffer_queue_peek(&st->queue, hw_time_ms(), &tag, NULL) != BUFFER_NONE ? tag : (uint8_t)0;
 }
 
 static const uint8_t *ctrl_staged_bytes(ctrl_state_t *const st) {
@@ -2156,10 +2166,11 @@ static int build_report(uint8_t *out, size_t size, uint16_t station, uint16_t se
     uint8_t kv[32];
     iotdata_kvr_t b;
     iotdata_kvr_init(&b, kv, sizeof(kv));
-    const uint8_t rq[1] = { IOTDATA_NODE_TLV_VERSION };
-    const uint8_t cmd[2] = { IOTDATA_NODE_SUBJECT_MESH, IOTDATA_NODE_ACTION_MESH_PEERS_CLEAR };
-    iotdata_kvr_add(&b, IOTDATA_NODE_CONTROL_REQUEST, rq, (uint8_t)sizeof(rq));
-    iotdata_kvr_add(&b, IOTDATA_NODE_CONTROL_CONTROL, cmd, (uint8_t)sizeof(cmd));
+    /* both inventories' shapes, keyed by SUBJECT: a bare subject is askable, a subject with an
+       action byte is a verb */
+    const uint8_t cmd = IOTDATA_NODE_ACTION_MESH_PEERS_CLEAR;
+    iotdata_kvr_add_flag(&b, IOTDATA_NODE_TLV_VERSION);
+    iotdata_kvr_add(&b, IOTDATA_NODE_SUBJECT_MESH, &cmd, 1);
     iotdata_encoder_t enc;
     size_t len = 0;
     if (iotdata_encode_begin(&enc, out, size, 0, station, sequence) != IOTDATA_OK)
@@ -2196,45 +2207,50 @@ static bool test_ctrl_short_names(void) {
         uint8_t expect[8];
         int expect_len;
     } cases[] = {
-        /* [key][vlen][subject]... -- REQUEST is 0x00 and CONTROL is 0x01; everything else is
-           vocabulary. Subjects are the TLV types verbatim, plus NODE (0x40) and MESH (0x41). */
-        { "{\"cmd\":\"recv\",\"target\":\"0x123\"}", { 0x00, 0x01, 0x00 }, 3 },
-        { "{\"cmd\":\"vers\",\"target\":\"0x123\"}", { 0x00, 0x01, 0x01 }, 3 },
-        { "{\"cmd\":\"vari\",\"target\":\"0x123\"}", { 0x00, 0x01, 0x02 }, 3 },
-        { "{\"cmd\":\"ctrl\",\"target\":\"0x123\"}", { 0x00, 0x01, 0x03 }, 3 },
-        { "{\"cmd\":\"stat\",\"target\":\"0x123\"}", { 0x00, 0x01, 0x04 }, 3 }, /* no scope = the default groups */
-        { "{\"cmd\":\"stat\",\"scope\":\"mesh\",\"target\":\"0x123\"}", { 0x00, 0x02, 0x04, 0x02 }, 4 },
-        { "{\"cmd\":\"conf\",\"target\":\"0x123\"}", { 0x00, 0x01, 0x05 }, 3 },
-        { "{\"cmd\":\"diag\",\"target\":\"0x123\"}", { 0x00, 0x01, 0x06 }, 3 },
-        { "{\"cmd\":\"cont\",\"target\":\"0x123\"}", { 0x00, 0x01, 0x07 }, 3 },
-        { "{\"cmd\":\"boot\",\"target\":\"0x123\"}", { 0x01, 0x02, 0x40, 0x00 }, 4 }, /* NODE/reboot */
+        /* [key=SUBJECT][vlen][value...] -- the subject IS the kvr key since 2026-11-27, so every
+           row here is one byte shorter than it was and an unqualified request is a BARE KEY with a
+           zero length. Subjects are the TLV types verbatim, plus NODE (0x40) and MESH (0x41).
+           WHICH TLV each travels in is no longer visible in these bytes at all: it is the queue's
+           tag, checked against the vocabulary in test_ctrl_table_matches_key_widths below. A
+           REQUEST row and a CONTROL row on the same subject differ only by whether the value
+           leads with an action -- which is why that check now insists a verb's value is non-empty. */
+        { "{\"cmd\":\"recv\",\"target\":\"0x123\"}", { 0x00, 0x00 }, 2 },
+        { "{\"cmd\":\"vers\",\"target\":\"0x123\"}", { 0x01, 0x00 }, 2 },
+        { "{\"cmd\":\"vari\",\"target\":\"0x123\"}", { 0x02, 0x00 }, 2 },
+        { "{\"cmd\":\"ctrl\",\"target\":\"0x123\"}", { 0x03, 0x00 }, 2 },
+        { "{\"cmd\":\"stat\",\"target\":\"0x123\"}", { 0x04, 0x00 }, 2 }, /* no scope = the default groups */
+        { "{\"cmd\":\"stat\",\"scope\":\"mesh\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x02 }, 3 },
+        { "{\"cmd\":\"conf\",\"target\":\"0x123\"}", { 0x05, 0x00 }, 2 },
+        { "{\"cmd\":\"diag\",\"target\":\"0x123\"}", { 0x06, 0x00 }, 2 },
+        { "{\"cmd\":\"cont\",\"target\":\"0x123\"}", { 0x07, 0x00 }, 2 },
+        { "{\"cmd\":\"boot\",\"target\":\"0x123\"}", { 0x40, 0x01, 0x00 }, 3 }, /* NODE/reboot */
         /* the tables have no command of their own: each is `stat` with the table's scope bit */
-        { "{\"cmd\":\"stat\",\"scope\":\"stations\",\"target\":\"0x123\"}", { 0x00, 0x02, 0x04, 0x04 }, 4 },
-        { "{\"cmd\":\"stat\",\"scope\":\"filters\",\"target\":\"0x123\"}", { 0x00, 0x02, 0x04, 0x08 }, 4 },
-        { "{\"cmd\":\"stat\",\"scope\":\"peers\",\"target\":\"0x123\"}", { 0x00, 0x02, 0x04, 0x10 }, 4 },
+        { "{\"cmd\":\"stat\",\"scope\":\"stations\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x04 }, 3 },
+        { "{\"cmd\":\"stat\",\"scope\":\"filters\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x08 }, 3 },
+        { "{\"cmd\":\"stat\",\"scope\":\"peers\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x10 }, 3 },
         /* a dump is a command, because a scope cannot express "print it on your own console" */
-        { "{\"cmd\":\"node-stations-dump\",\"target\":\"0x123\"}", { 0x01, 0x02, 0x04, 0x00 }, 4 },
-        { "{\"cmd\":\"node-filters-dump\",\"target\":\"0x123\"}", { 0x01, 0x02, 0x04, 0x01 }, 4 },
-        { "{\"cmd\":\"mesh-peers-dump\",\"target\":\"0x123\"}", { 0x01, 0x02, 0x41, 0x02 }, 4 },
-        { "{\"cmd\":\"mesh-peers-clear\",\"target\":\"0x123\"}", { 0x01, 0x02, 0x41, 0x01 }, 4 },
-        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"block\",\"target\":\"0x123\"}", { 0x01, 0x05, 0x04, 0x02, 0x04, 0x56, 0x01 }, 7 },
-        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"allow\",\"target\":\"0x123\"}", { 0x01, 0x05, 0x04, 0x02, 0x04, 0x56, 0x02 }, 7 },
-        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"none\",\"target\":\"0x123\"}", { 0x01, 0x05, 0x04, 0x02, 0x04, 0x56, 0x00 }, 7 },
-        { "{\"cmd\":\"mesh-peers-update\",\"station\":\"0x456\",\"action\":\"remove\",\"target\":\"0x123\"}", { 0x01, 0x05, 0x41, 0x00, 0x04, 0x56, 0x00 }, 7 },
+        { "{\"cmd\":\"node-stations-dump\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x00 }, 3 },
+        { "{\"cmd\":\"node-filters-dump\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x01 }, 3 },
+        { "{\"cmd\":\"mesh-peers-dump\",\"target\":\"0x123\"}", { 0x41, 0x01, 0x02 }, 3 },
+        { "{\"cmd\":\"mesh-peers-clear\",\"target\":\"0x123\"}", { 0x41, 0x01, 0x01 }, 3 },
+        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"block\",\"target\":\"0x123\"}", { 0x04, 0x04, 0x02, 0x04, 0x56, 0x01 }, 6 },
+        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"allow\",\"target\":\"0x123\"}", { 0x04, 0x04, 0x02, 0x04, 0x56, 0x02 }, 6 },
+        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"none\",\"target\":\"0x123\"}", { 0x04, 0x04, 0x02, 0x04, 0x56, 0x00 }, 6 },
+        { "{\"cmd\":\"mesh-peers-update\",\"station\":\"0x456\",\"action\":\"remove\",\"target\":\"0x123\"}", { 0x41, 0x04, 0x00, 0x04, 0x56, 0x00 }, 6 },
         /* the recorder's actions hang off the DIAGNOSTICS subject, where its reports already are */
-        { "{\"cmd\":\"diag-bbox-enable\",\"target\":\"0x123\"}", { 0x01, 0x03, 0x06, 0x00, 0x01 }, 5 },
-        { "{\"cmd\":\"diag-bbox-disable\",\"target\":\"0x123\"}", { 0x01, 0x03, 0x06, 0x00, 0x00 }, 5 },
-        { "{\"cmd\":\"diag-bbox-clear\",\"target\":\"0x123\"}", { 0x01, 0x02, 0x06, 0x01 }, 4 },
-        { "{\"cmd\":\"diag-bbox-dump\",\"target\":\"0x123\"}", { 0x01, 0x02, 0x06, 0x02 }, 4 },
+        { "{\"cmd\":\"diag-bbox-enable\",\"target\":\"0x123\"}", { 0x06, 0x02, 0x00, 0x01 }, 4 },
+        { "{\"cmd\":\"diag-bbox-disable\",\"target\":\"0x123\"}", { 0x06, 0x02, 0x00, 0x00 }, 4 },
+        { "{\"cmd\":\"diag-bbox-clear\",\"target\":\"0x123\"}", { 0x06, 0x01, 0x01 }, 3 },
+        { "{\"cmd\":\"diag-bbox-dump\",\"target\":\"0x123\"}", { 0x06, 0x01, 0x02 }, 3 },
         /* the cart hangs off DIAGNOSTICS too, and carries its open/close as a fixed argument the
            command name chooses -- the same shape as the recorder's enable/disable above */
-        { "{\"cmd\":\"diag-cart-enable\",\"target\":\"0x123\"}", { 0x01, 0x03, 0x06, 0x03, 0x01 }, 5 },
-        { "{\"cmd\":\"diag-cart-disable\",\"target\":\"0x123\"}", { 0x01, 0x03, 0x06, 0x03, 0x00 }, 5 },
+        { "{\"cmd\":\"diag-cart-enable\",\"target\":\"0x123\"}", { 0x06, 0x02, 0x03, 0x01 }, 4 },
+        { "{\"cmd\":\"diag-cart-disable\",\"target\":\"0x123\"}", { 0x06, 0x02, 0x03, 0x00 }, 4 },
         /* a filter scope is carried even when zero: SCOPE_ALL is a real instruction, where an
            absent STATUS scope already means the default groups */
-        { "{\"cmd\":\"node-filters-clear\",\"target\":\"0x123\"}", { 0x01, 0x03, 0x04, 0x03, 0x00 }, 5 },
-        { "{\"cmd\":\"node-filters-clear\",\"scope\":\"manual\",\"target\":\"0x123\"}", { 0x01, 0x03, 0x04, 0x03, 0x01 }, 5 },
-        { "{\"cmd\":\"node-filters-clear\",\"scope\":\"auto\",\"target\":\"0x123\"}", { 0x01, 0x03, 0x04, 0x03, 0x02 }, 5 },
+        { "{\"cmd\":\"node-filters-clear\",\"target\":\"0x123\"}", { 0x04, 0x02, 0x03, 0x00 }, 4 },
+        { "{\"cmd\":\"node-filters-clear\",\"scope\":\"manual\",\"target\":\"0x123\"}", { 0x04, 0x02, 0x03, 0x01 }, 4 },
+        { "{\"cmd\":\"node-filters-clear\",\"scope\":\"auto\",\"target\":\"0x123\"}", { 0x04, 0x02, 0x03, 0x02 }, 4 },
     };
     ctrl_state_t st;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -2250,12 +2266,46 @@ static bool test_ctrl_short_names(void) {
         }
         ctrl_test_drop(&st);
     }
+
+    /* AND HERE IS THE COST OF THE SCHEME, IN LITERAL BYTES. `stat scope=node` and
+       `node-filters-dump` stage the SAME THREE BYTES -- subject STATUS, one byte of value, 0x01 --
+       because STATUS_SCOPE_NODE and ACTION_NODE_FILTERS_DUMP are both 0x01 and the value is read as
+       a scope in one TLV and as an action in the other. Nothing in the entry tells them apart; the
+       TLV TYPE does, and since 2026-11-27 it is the only thing that does.
+       That is the redundancy the fixed key used to carry, deliberately given up (the two were
+       REQUEST 0x00 and CONTROL 0x01, so these two frames differed in their first byte). It is
+       asserted rather than merely noted so that the day somebody reaches for a discriminator inside
+       the value, this test says why there isn't one -- and so the TAG check below, which is now the
+       only guard, is understood to be load-bearing rather than belt-and-braces. */
+    ctrl_test_state(&st);
+    ctrl_test_feed(&st, "{\"cmd\":\"stat\",\"scope\":\"node\",\"target\":\"0x123\"}");
+    ASSERT(ctrl_staged(&st));
+    uint8_t asked[3] = { 0 };
+    const uint8_t asked_tag = ctrl_staged_tag(&st);
+    memcpy(asked, ctrl_staged_bytes(&st), 3);
+    ASSERT_EQ_INT(ctrl_staged_len(&st), 3);
+    ctrl_test_drop(&st);
+
+    ctrl_test_state(&st);
+    ctrl_test_feed(&st, "{\"cmd\":\"node-filters-dump\",\"target\":\"0x123\"}");
+    ASSERT(ctrl_staged(&st));
+    ASSERT_EQ_INT(ctrl_staged_len(&st), 3);
+    ASSERT(memcmp(asked, ctrl_staged_bytes(&st), 3) == 0); /* the same bytes */
+    ASSERT(asked_tag != ctrl_staged_tag(&st));             /* and ONLY the tag tells them apart */
+    ASSERT_EQ_INT(ctrl_tag_tlv(asked_tag), IOTDATA_NODE_TLV_REQUEST);
+    ASSERT_EQ_INT(ctrl_tag_tlv(ctrl_staged_tag(&st)), IOTDATA_NODE_TLV_CONTROL);
+    ctrl_test_drop(&st);
     return true;
 }
 
 /* Every row in the table has to produce a payload the key table agrees with: a key declaring a
    fixed width must carry exactly that many bytes, and a key declaring VARIABLE may carry none.
-   This is the check that would have caught sending MESH_FILTER_CLEAR as a bare flag. */
+   This is the check that would have caught sending MESH_FILTER_CLEAR as a bare flag.
+   AND IN THE TABLE OF THE TYPE THE WORD TRAVELS AS (2026-11-27): the key tables are per-type, and
+   since REQUEST became its own type its key lives in ITS table and not CONTROL's. So this asks
+   iotdata_node_control_tlv() -- the same seam ctrl_from_message uses to tag the staged frame --
+   and in doing so checks something new: that the staging and the key table agree about which of
+   the two a word is. */
 static bool test_ctrl_table_matches_key_widths(void) {
     ctrl_state_t st;
     /* walked through the framework's own accessor, so a command an application plugs in is
@@ -2265,7 +2315,7 @@ static bool test_ctrl_table_matches_key_widths(void) {
         if (c == NULL)
             break;
         if (c->arg == IOTDATA_NODE_CONTROL_ARG_REPORTS)
-            continue; /* not one key */
+            continue; /* names no single subject: it asks for all of them */
         ctrl_test_state(&st);
         char json[128];
         snprintf(json, sizeof(json), "{\"cmd\":\"%s\",\"station\":\"0x456\",\"target\":\"0x123\"}", c->name);
@@ -2274,21 +2324,42 @@ static bool test_ctrl_table_matches_key_widths(void) {
             printf("FAIL (%s staged nothing)\n", c->name);
             return false;
         }
-        if (ctrl_staged_bytes(&st)[0] != c->key) {
-            printf("FAIL (%s emitted key %02X, table says %02X)\n", c->name, ctrl_staged_bytes(&st)[0], c->key);
+        /* THE STAGED KEY IS THE ROW'S SUBJECT since 2026-11-27 -- which makes this check stronger
+           than it was: it verifies the byte that actually goes on the wire, where before it
+           verified a per-type constant that a row could not get wrong. */
+        if (ctrl_staged_bytes(&st)[0] != c->subject) {
+            printf("FAIL (%s emitted key %02X, table says subject %02X)\n", c->name, ctrl_staged_bytes(&st)[0], c->subject);
+            ctrl_test_drop(&st);
+            return false;
+        }
+        const uint8_t tlv = iotdata_node_control_tlv(c);
+        /* THE STAGED TAG AND THE VOCABULARY MUST AGREE, which is the one thing the split can get
+           wrong silently: a question staged as a command reaches node_process_control, which reads
+           it as an unknown key and answers nothing. */
+        if (ctrl_tag_tlv(ctrl_staged_tag(&st)) != tlv) {
+            printf("FAIL (%s staged as %s, the vocabulary says %s)\n", c->name, ctrl_tag_name(ctrl_staged_tag(&st)), ctrl_tag_name((tlv == (uint8_t)IOTDATA_NODE_TLV_REQUEST) ? (uint8_t)CTRL_TAG_REQUEST : (uint8_t)CTRL_TAG_CONTROL));
             ctrl_test_drop(&st);
             return false;
         }
         const uint8_t vlen = ctrl_staged_bytes(&st)[1];
-        const uint8_t declared = iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_CONTROL, c->key);
+        const uint8_t declared = iotdata_node_tlv_key_width(tlv, c->subject);
         if (declared != IOTDATA_NODE_WIDTH_VARIABLE && vlen != declared) {
-            printf("FAIL (%s: %u byte value, key %02X declares %u)\n", c->name, vlen, c->key, declared);
+            printf("FAIL (%s: %u byte value, key %02X declares %u)\n", c->name, vlen, c->subject, declared);
             ctrl_test_drop(&st);
             return false;
         }
-        /* a key that declares a name must have one: an unnamed key is one nobody can decode */
-        if (iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_CONTROL, c->key) == NULL) {
-            printf("FAIL (%s: key %02X is not in the key table at all)\n", c->name, c->key);
+        /* A VERB CARRIES ITS ACTION AND A QUESTION MAY CARRY NOTHING, which since the subject
+           became the key is the ONLY thing in the entry that distinguishes the two shapes. A
+           zero-length CONTROL value would reach node_process_control with no action byte. */
+        if (tlv == (uint8_t)IOTDATA_NODE_TLV_CONTROL && vlen < 1u) {
+            printf("FAIL (%s is a verb and staged an EMPTY value: there is no action byte)\n", c->name);
+            ctrl_test_drop(&st);
+            return false;
+        }
+        /* a key must be nameable: an unnamed key is one nobody can decode. The implementer's half
+           is exempt, being unnameable here by design. */
+        if (c->subject < IOTDATA_NODE_SUBJECT_PROPRIETARY && iotdata_node_tlv_key_name(tlv, c->subject) == NULL) {
+            printf("FAIL (%s: key %02X is not a subject %s admits)\n", c->name, c->subject, iotdata_node_tlv_name(tlv) ? iotdata_node_tlv_name(tlv) : "?");
             ctrl_test_drop(&st);
             return false;
         }
@@ -2520,7 +2591,7 @@ static bool test_content_volume_json(void) {
                                                    .space_free_bytes = 65536u,
                                                    .has_space = true,
                                                    .persistent = true } };
-    ASSERT(iotdata_node_status_encode(&b, &s, IOTDATA_NODE_STATUS_SCOPE_CONTENT, NULL, 0) > 0);
+    ASSERT(iotdata_node_status_encode(&s, &b, IOTDATA_NODE_STATUS_SCOPE_CONTENT, NULL, 0) > 0);
 
     cJSON *const root = cJSON_CreateObject();
     ASSERT(root != NULL);
@@ -2552,7 +2623,7 @@ static bool test_content_volume_json(void) {
     iotdata_kvr_init(&b, kv, sizeof(kv));
     iotdata_node_status_t q = s;
     q.content.has_space = false;
-    ASSERT(iotdata_node_status_encode(&b, &q, IOTDATA_NODE_STATUS_SCOPE_CONTENT, NULL, 0) > 0);
+    ASSERT(iotdata_node_status_encode(&q, &b, IOTDATA_NODE_STATUS_SCOPE_CONTENT, NULL, 0) > 0);
     cJSON *const r2 = cJSON_CreateObject();
     node_json_kvr(NULL, r2, IOTDATA_NODE_TLV_STATUS, kv, b.len);
     char *const o2 = cJSON_PrintUnformatted(r2);
@@ -2779,18 +2850,18 @@ static bool test_ctrl_status_scope_differs_from_node_status(void) {
     ctrl_test_state(&st);
     ctrl_test_feed(&st, "{\"cmd\":\"stat\",\"scope\":\"mesh\",\"target\":\"0x123\"}");
     ASSERT(ctrl_staged(&st));
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_CONTROL_REQUEST);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 2);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], IOTDATA_NODE_TLV_STATUS);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[3], IOTDATA_NODE_STATUS_SCOPE_MESH);
+    /* THE SUBJECT IS THE KEY (2026-11-27), so the entry is [STATUS][1][scope] -- one byte shorter
+       than the [REQUEST][2][STATUS][scope] it was. */
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_TLV_STATUS);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 1);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], IOTDATA_NODE_STATUS_SCOPE_MESH);
     ctrl_test_drop(&st); /* ctrl_test_state below memsets the slot: give this one back first */
 
     ctrl_test_state(&st);
     ctrl_test_feed(&st, "{\"cmd\":\"stat\",\"target\":\"0x123\"}");
     ASSERT(ctrl_staged(&st));
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_CONTROL_REQUEST);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 1); /* the subject alone: no scope = the default groups */
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], IOTDATA_NODE_TLV_STATUS);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_TLV_STATUS);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 0); /* the subject ALONE, which is now the key alone: no scope = the default groups */
     ctrl_test_drop(&st);
     return true;
 }
@@ -2800,13 +2871,12 @@ static bool test_ctrl_mesh_update_entry_shape(void) {
     ctrl_test_state(&st);
     ctrl_test_feed(&st, "{\"cmd\":\"node-filters-update\",\"station\":\"0xABC\",\"action\":\"block\",\"target\":\"0x123\"}");
     ASSERT(ctrl_staged(&st));
-    ASSERT_EQ_INT(ctrl_staged_len(&st), 2 + 2 + IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_CONTROL_CONTROL);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 2 + IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], IOTDATA_NODE_TLV_STATUS);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[3], IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE);
-    ASSERT_EQ_INT((uint16_t)((ctrl_staged_bytes(&st)[4] << 8) | ctrl_staged_bytes(&st)[5]), 0x0ABC);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[6], IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK);
+    ASSERT_EQ_INT(ctrl_staged_len(&st), 2 + 1 + IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_TLV_STATUS); /* the SUBJECT is the key */
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 1 + IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE);
+    ASSERT_EQ_INT((uint16_t)((ctrl_staged_bytes(&st)[3] << 8) | ctrl_staged_bytes(&st)[4]), 0x0ABC);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[5], IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK);
     ctrl_test_drop(&st);
     return true;
 }
@@ -4202,17 +4272,17 @@ static bool test_control_over_the_air_reaches_the_same_handler(void) {
     iotdata_node_init(&t_inode, 0x0001, NULL, 0u);
     ns->inode = &t_inode;
 
-    /* another gateway addresses a CONTROL at ours: a DOWN frame whose station field is US */
+    /* another gateway addresses a REQUEST at ours: a DOWN frame whose station field is US. It was
+       a CONTROL before the split, and the subject it asks for -- VERSION -- is unchanged. */
     uint8_t kv[16], frame[TEST_FRAME_MAX];
     iotdata_kvr_t b;
     iotdata_kvr_init(&b, kv, sizeof(kv));
-    const uint8_t rq_vers[1] = { IOTDATA_NODE_TLV_VERSION };
-    iotdata_kvr_add(&b, IOTDATA_NODE_CONTROL_REQUEST, rq_vers, (uint8_t)sizeof(rq_vers));
+    iotdata_kvr_add_flag(&b, IOTDATA_NODE_TLV_VERSION); /* the SUBJECT is the key; unqualified */
 
     iotdata_encoder_t enc;
     size_t len = 0;
     ASSERT(iotdata_encode_begin(&enc, frame, sizeof(frame), 0, 0x0001, IOTDATA_SEQUENCE_DOWN) == IOTDATA_OK);
-    ASSERT(iotdata_encode_tlv(&enc, IOTDATA_NODE_TLV_CONTROL, kv, (uint8_t)b.len) == IOTDATA_OK);
+    ASSERT(iotdata_encode_tlv(&enc, IOTDATA_NODE_TLV_REQUEST, kv, (uint8_t)b.len) == IOTDATA_OK);
     ASSERT(iotdata_encode_end(&enc, &len) == IOTDATA_OK);
 
     const uint32_t before = ns->stat_requests;
@@ -4222,9 +4292,9 @@ static bool test_control_over_the_air_reaches_the_same_handler(void) {
     /* the same frame aimed at somebody else is OUR OWN ECHO coming back off a relay, and must not
        be executed -- a gateway never sends a DOWN frame to itself, so an exact match cannot be one */
     iotdata_kvr_init(&b, kv, sizeof(kv));
-    iotdata_kvr_add(&b, IOTDATA_NODE_CONTROL_REQUEST, rq_vers, (uint8_t)sizeof(rq_vers));
+    iotdata_kvr_add_flag(&b, IOTDATA_NODE_TLV_VERSION);
     ASSERT(iotdata_encode_begin(&enc, frame, sizeof(frame), 0, 0x0537, IOTDATA_SEQUENCE_DOWN) == IOTDATA_OK);
-    ASSERT(iotdata_encode_tlv(&enc, IOTDATA_NODE_TLV_CONTROL, kv, (uint8_t)b.len) == IOTDATA_OK);
+    ASSERT(iotdata_encode_tlv(&enc, IOTDATA_NODE_TLV_REQUEST, kv, (uint8_t)b.len) == IOTDATA_OK);
     ASSERT(iotdata_encode_end(&enc, &len) == IOTDATA_OK);
     const uint32_t after_ours = ns->stat_requests;
     (void)node_on_packet(ns, frame, len, 0x0537);

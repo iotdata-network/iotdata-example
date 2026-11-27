@@ -29,11 +29,18 @@
 /* A settings write is the third of them, and it is a SETTINGS kvr for the same reason a config write
    is a CONFIG one: a write is not a verb. See iotdata_node_settings_apply(). */
 #define CTRL_TAG_SETTINGS       3
+/* AND A QUESTION IS THE FOURTH (2026-11-27). It used to be staged as CTRL_TAG_CONTROL, because a
+   question and a command were the same TLV; since the split they are not, and WHICH of the two a
+   word is belongs to the vocabulary rather than to this queue -- so the tag comes from
+   iotdata_node_control_tlv() via ctrl_tag_of_command() below, never from a guess here. */
+#define CTRL_TAG_REQUEST        4
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
 static const char *ctrl_tag_name(const uint8_t tag) {
     switch (tag) {
+    case CTRL_TAG_REQUEST:
+        return "REQUEST";
     case CTRL_TAG_CONTROL:
         return "CONTROL";
     case CTRL_TAG_CONFIG:
@@ -54,9 +61,18 @@ static uint8_t ctrl_tag_tlv(const uint8_t tag) {
         return (uint8_t)IOTDATA_NODE_TLV_CONFIG;
     case CTRL_TAG_SETTINGS:
         return (uint8_t)IOTDATA_NODE_TLV_SETTINGS;
+    case CTRL_TAG_REQUEST:
+        return (uint8_t)IOTDATA_NODE_TLV_REQUEST;
     default:
         return (uint8_t)IOTDATA_NODE_TLV_CONTROL;
     }
+}
+
+/* AND THE INVERSE, FOR ONE WORD OF THE VOCABULARY: the tag a resolved command stages under. The
+   vocabulary owns the question-or-verb distinction, so this asks it rather than reading the command
+   struct's fields -- which is the whole point of iotdata_node_control_tlv(). */
+static uint8_t ctrl_tag_of_command(const iotdata_node_control_command_t *const c) {
+    return (iotdata_node_control_tlv(c) == (uint8_t)IOTDATA_NODE_TLV_REQUEST) ? (uint8_t)CTRL_TAG_REQUEST : (uint8_t)CTRL_TAG_CONTROL;
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -534,7 +550,7 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                         if (h == BUFFER_NONE)
                             break;
                         (void)buffer_write(st->pool, h, built, (uint16_t)n);
-                        if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, CTRL_TAG_CONTROL, args.targets[i]))
+                        if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, ctrl_tag_of_command(c), args.targets[i]))
                             staged++;
                         buffer_unref(st->pool, h);
                     }

@@ -181,6 +181,16 @@ static int node_build_variant(__attribute__((unused)) const node_state_t *st, ui
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* WHAT THIS NODE MAY BE ASKED FOR: the reportable type set, which is the protocol's and so takes no
+   report struct of its own -- that asymmetry with CONTROL below IS the split. */
+static int node_build_request(uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen) {
+    iotdata_kvr_t kv;
+    iotdata_kvr_init(&kv, buf, size);
+    return iotdata_node_request_encode(&kv, sel, sellen);
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------
+
 static int node_build_control(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
@@ -340,9 +350,12 @@ static int node_entry_variant(void *ctx, uint8_t *buf, const size_t size, const 
     (void)p;
     return node_build_variant((node_state_t *)ctx, buf, size);
 }
+static int node_entry_request(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
+    (void)ctx;
+    (void)p;
+    return node_build_request(buf, size, sel, sellen);
+}
 static int node_entry_control(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
-    (void)sel;
-    (void)sellen;
     (void)p;
     return node_build_control((node_state_t *)ctx, buf, size, sel, sellen);
 }
@@ -389,6 +402,7 @@ static const iotdata_node_build_fn node_build_table[IOTDATA_NODE_TLV_SYSTEM_COUN
     [IOTDATA_NODE_TLV_RECEIVE] = node_entry_receive,
     [IOTDATA_NODE_TLV_VERSION] = node_entry_version,
     [IOTDATA_NODE_TLV_VARIANT] = node_entry_variant,
+    [IOTDATA_NODE_TLV_REQUEST] = node_entry_request,
     [IOTDATA_NODE_TLV_CONTROL] = node_entry_control,
     [IOTDATA_NODE_TLV_STATUS] = node_entry_status,
     [IOTDATA_NODE_TLV_CONFIG] = node_entry_config,
@@ -762,6 +776,22 @@ static void node_json_kvr(node_state_t *st, cJSON *obj, const uint8_t type, cons
             }
         } else if (type == IOTDATA_NODE_TLV_STATUS && iotdata_node_status_entry_size(key) != 0) {
             node_json_table_row(node_json_table_array(obj, key), key, val, vlen);
+        } else if (type == IOTDATA_NODE_TLV_CONTROL && vlen >= 1) {
+            /* THE CONTROL INVENTORY GROUPS BY SUBJECT, which is what keying by subject made
+               possible -- one array of action numbers per subject, `{"node":[0,1],"mesh":[...]}`.
+               IT WAS A DUPLICATE-KEY RENDER UNTIL 2026-11-27 and that is worth recording: every
+               entry carried the single key "control", so this loop added a member of that name once
+               per verb and a reader of the published JSON saw only the last one. The REQUEST
+               inventory had the identical defect under the name "request"; it is now one named
+               boolean per subject, which the `vlen == 0` arm below already renders correctly.
+               A COMMAND rendered here reads the same way, action first and arguments after, which
+               is terse but true: `{"node":[0,30]}` is reboot in thirty seconds. */
+            cJSON *arr = cJSON_GetObjectItem(obj, name);
+            if (!arr)
+                arr = cJSON_AddArrayToObject(obj, name);
+            if (arr)
+                for (uint8_t i = 0; i < vlen; i++)
+                    cJSON_AddItemToArray(arr, cJSON_CreateNumber((double)val[i]));
         } else {
             if (width == 1 && vlen == 1)
                 cJSON_AddNumberToObject(obj, name, (double)val[0]);
@@ -911,29 +941,40 @@ static void node_settings_write(node_state_t *const st, const uint8_t *const kvb
     (void)node_report(st, IOTDATA_NODE_TLV_SETTINGS);
 }
 
+/* A QUESTION: its own function because it is its own TLV since the split (2026-11-27). */
+static void node_process_request(node_state_t *st, const uint8_t *kvbuf, const size_t kvlen) {
+    size_t cur = 0;
+    uint8_t key, vlen;
+    const uint8_t *val;
+    while (iotdata_kvr_next(kvbuf, kvlen, &cur, &key, &val, &vlen)) {
+        /* REQUEST: the KEY is the SUBJECT, the value is the selection entire (2026-11-27) */
+        const uint8_t subject = key;
+        if (iotdata_node_tlv_is_reportable(subject)) {
+            st->stat_requests++;
+            /* VERBATIM: what the selection means is the subject's. */
+            if (!node_report_select(st, subject, (vlen > 0u) ? val : NULL, vlen))
+                PRINTF_INFO("node: request for %s -- nothing to report\n", iotdata_node_subject_name(subject) ? iotdata_node_subject_name(subject) : "?");
+        } else {
+            st->stat_unknown++; /* a proprietary subject, or one from a newer manager */
+            PRINTF_INFO("node: request for subject 0x%02X ignored (nothing to report)\n", subject);
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------
+
 static void node_process_control(node_state_t *st, const uint8_t *kvbuf, const size_t kvlen) {
     size_t cur = 0;
     uint8_t key, vlen;
     const uint8_t *val;
     while (iotdata_kvr_next(kvbuf, kvlen, &cur, &key, &val, &vlen)) {
-        /* REQUEST: [subject][selection...] */
-        if (key == IOTDATA_NODE_CONTROL_REQUEST && vlen >= 1) {
-            const uint8_t subject = val[0];
-            if (iotdata_node_tlv_is_reportable(subject)) {
-                st->stat_requests++;
-                /* VERBATIM: what the selection means is the subject's. */
-                if (!node_report_select(st, subject, (vlen > 1u) ? val + 1 : NULL, (uint8_t)(vlen - 1u)))
-                    PRINTF_INFO("node: request for %s -- nothing to report\n", iotdata_node_tlv_name(subject) ? iotdata_node_tlv_name(subject) : "?");
-            } else {
-                st->stat_unknown++;
-                PRINTF_INFO("node: request for subject 0x%02X ignored (nothing to report)\n", subject);
-            }
-        }
-        /* CONTROL: [subject][action][args...] */
-        else if (key == IOTDATA_NODE_CONTROL_CONTROL && vlen >= 2) {
-            const uint8_t subject = val[0], action = val[1];
-            const uint8_t *const args = (vlen > 2) ? val + 2 : NULL;
-            const uint8_t arglen = (uint8_t)(vlen - 2);
+        /* CONTROL: the KEY is the SUBJECT, the value is [action][args...]. The action is the one
+           byte a command cannot do without, and the subject is asked whether it bears verbs at all
+           before that byte is read as one -- see THE SUBJECT IS THE KEY in iotdata_node.h. */
+        if (vlen >= 1 && iotdata_node_subject_has_action(key)) {
+            const uint8_t subject = key, action = val[0];
+            const uint8_t *const args = (vlen > 1) ? val + 1 : NULL;
+            const uint8_t arglen = (uint8_t)(vlen - 1);
             if (subject == IOTDATA_NODE_SUBJECT_NODE && action == IOTDATA_NODE_ACTION_NODE_REBOOT) {
                 st->stat_commands++;
                 st->reboot_requested = true;
@@ -959,7 +1000,7 @@ static void node_process_control(node_state_t *st, const uint8_t *kvbuf, const s
                 }
             }
         } else {
-            st->stat_unknown++; /* a proprietary key, or one from a newer manager */
+            st->stat_unknown++; /* no action byte, or a subject that bears no verbs */
         }
     }
 }
@@ -973,8 +1014,9 @@ static bool node_addressed_to_us(const node_state_t *st, const uint16_t station)
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-/* `tlv` says what the payload IS. CONTROL for a command, CONFIG for a write -- a write is not a
-   verb, so it travels as its own TLV rather than wrapped in a command, exactly as SETTINGS does. */
+/* `tlv` says what the payload IS. REQUEST for a question, CONTROL for a command, CONFIG for a write
+   -- a write is not a verb, so it travels as its own TLV rather than wrapped in a command, exactly
+   as SETTINGS does, and since the split a QUESTION is not a verb either. */
 static bool node_send_down(node_state_t *st, const uint8_t *kvbuf, const size_t kvlen, const uint16_t target, const uint8_t tlv) {
     bool ok = false;
     const buffer_handle_t h = buffer_acquire(st->pool);
@@ -1074,10 +1116,15 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
             if (node_addressed_to_us(st, station) && !iotdata_node_down_acted(&st->acted, buf, len, hw_time_ms()))
                 for (uint8_t i = 0; i < st->_iotdata_dec.tlv_count; i++) {
                     const iotdata_decoder_tlv_t *const t = &st->_iotdata_dec.tlv[i];
-                    if (t->format == IOTDATA_TLV_FMT_RAW && t->type == IOTDATA_NODE_TLV_CONTROL) {
+                    if (t->format == IOTDATA_TLV_FMT_RAW && t->type == IOTDATA_NODE_TLV_REQUEST) {
                         st->stat_rx++;
                         /* no sender to name: a DOWN frame's station field is the TARGET, and the
                         header carries nobody's return address */
+                        PRINTF_INFO("node: REQUEST over the air, addressed to us (%u byte(s))\n", (unsigned)t->length);
+                        node_process_request(st, t->raw, t->length);
+                        ok = true;
+                    } else if (t->format == IOTDATA_TLV_FMT_RAW && t->type == IOTDATA_NODE_TLV_CONTROL) {
+                        st->stat_rx++;
                         PRINTF_INFO("node: CONTROL over the air, addressed to us (%u byte(s))\n", (unsigned)t->length);
                         node_process_control(st, t->raw, t->length);
                         ok = true;
@@ -1118,7 +1165,7 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
 /* A staged payload on its way out, and possibly also for US. `tlv` is what the queue tagged it as:
-   a CONTROL command, a CONFIG write or a SETTINGS write.
+   a REQUEST question, a CONTROL command, a CONFIG write or a SETTINGS write.
  *
  * ITS OWN CONFIG IT STILL ONLY RELAYS -- that table is the .cfg file, and answering as though a
    write had landed would report something that did not happen. ITS OWN SETTINGS IT APPLIES, because
@@ -1128,7 +1175,9 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
 static void node_on_mqtt(node_state_t *const st, const uint8_t *kvbuf, const size_t kvlen, const uint16_t target, const uint8_t tlv) {
     if (node_addressed_to_us(st, target)) {
         st->stat_rx++;
-        if (tlv == IOTDATA_NODE_TLV_CONTROL)
+        if (tlv == IOTDATA_NODE_TLV_REQUEST)
+            node_process_request(st, kvbuf, kvlen);
+        else if (tlv == IOTDATA_NODE_TLV_CONTROL)
             node_process_control(st, kvbuf, kvlen);
         else if (tlv == IOTDATA_NODE_TLV_CONFIG) {
             st->stat_commands++;

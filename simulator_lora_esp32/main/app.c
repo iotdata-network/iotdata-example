@@ -452,23 +452,30 @@ static void transmit_packets(iotsim_t *const sim) {
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* The node layer's boot lines, in this application's logging -- see iotdata_node_platform_print_fn.
+   PLATFORM_LOG_* is an ordered ceiling (ERROR 1 < WARN 2 < INFO 3). */
+static void sim_platform_print(const platform_log_level_t level, const char *const what, const char *const detail) {
+    if (level <= PLATFORM_LOG_WARN)
+        ESP_LOGW(__tag_app, "%s: %s", what, detail);
+    else
+        ESP_LOGI(__tag_app, "%s: %s", what, detail);
+}
+
 bool app_init(void) {
     const esp_reset_reason_t reset_reason = esp_reset_reason();
-    const bool restarted = (reset_reason != ESP_RST_DEEPSLEEP);
 
     ESP_LOGI(__tag_app, "iotdata multi-sensor simulator transmitter");
     ESP_LOGI(__tag_app, "boot: reset_reason=%d %s", (int)reset_reason, reset_reason_str(reset_reason));
 
-    iotdata_node_diagnostics_emit_set(_node_diagnostics_emit);
-    if (!iotdata_node_diagnostics_begin((uint8_t)reset_reason, restarted))
-        ESP_LOGW(__tag_app, "diagnostics: the recorder did not start");
-
-    iotdata_node_version_caps_init(&s_caps);
-
-    char vbuf[IOTDATA_NODE_VERSION_STR_MAX + 1];
-    ESP_LOGI(__tag_app, "version: %s", iotdata_node_version_str(vbuf, sizeof(vbuf), &(const iotdata_node_version_t){ .caps = &s_caps }));
-    if (!iotdata_node_version_stamp_is_real())
-        ESP_LOGW(__tag_app, "version: build stamp is unset -- this binary cannot say when it was built");
+    /* THE SHARED BOOT STEPS (2026-11-27): see iotdata_node_platform.h. This had its own copy, which
+       is where the drift showed -- it said "diagnostics:" where the other three said "diag:", it
+       never flushed the last session's records, and it never logged the running firmware slot.
+       `cold_boot` is unconditionally true because this node keeps no reset-surviving state: s_caps
+       is a plain static and was re-initialised every boot here already. */
+    if (!iotdata_node_platform_diagnostics_begin(_node_diagnostics_emit))
+        ESP_LOGW(__tag_app, "diag: the recorder did not start");
+    if (!iotdata_node_platform_begin(&(const iotdata_node_platform_conf_t){ .caps = &s_caps, .cold_boot = true, .print_fn = sim_platform_print }))
+        return false;
 
     /* --- Hardware init --- */
     esp_err_t lerr;

@@ -498,6 +498,25 @@ bool app_exec(void) {
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* The node layer's boot lines, in this application's logging -- see iotdata_node_platform_print_fn.
+   PLATFORM_LOG_* is an ordered ceiling (ERROR 1 < WARN 2 < INFO 3). */
+static void survey_platform_print(const platform_log_level_t level, const char *const what, const char *const detail) {
+    if (level <= PLATFORM_LOG_WARN)
+        ESP_LOGW(__tag_app, "%s: %s", what, detail);
+    else
+        ESP_LOGI(__tag_app, "%s: %s", what, detail);
+}
+
+/* THE FITTED HARDWARE PROBE, cold boot only, called through the caps hook -- see
+   iotdata_node_platform_caps_fn. It also records `gnss_present`, which is this application's own
+   fact about the same probe and has nowhere better to be set. */
+static void survey_platform_caps(iotdata_node_version_caps_t *const caps) {
+    if ((app_state.operating->gnss_present = (gnss_setup(&gnss_config_default) == ESP_OK)))
+        iotdata_node_version_caps_add(caps, IOTDATA_NODE_VERSION_CAPS_SENSOR, IOTDATA_NODE_VERSION_SENSOR_GNSS);
+    else
+        ESP_LOGW(__tag_app, "gnss: no module answered on tx=GPIO%d rx=GPIO%d", (int)PIN_GNSS_UART_TX, (int)PIN_GNSS_UART_RX);
+}
+
 bool app_init(void) {
 
     const esp_reset_reason_t reset_reason = esp_reset_reason();
@@ -506,17 +525,19 @@ bool app_init(void) {
     ESP_LOGI(__tag_app, "iotdata lora survey instrument: listens continuously, reports on demand");
     ESP_LOGI(__tag_app, "boot: reset_reason=%d %s", (int)reset_reason, reset_reason_str(reset_reason));
 
-    iotdata_node_diagnostics_emit_set(_node_diagnostics_emit);
-    if (!iotdata_node_diagnostics_begin((uint8_t)reset_reason, restarted))
+    if (!iotdata_node_platform_diagnostics_begin(_node_diagnostics_emit))
         ESP_LOGW(__tag_app, "diag: the recorder did not start");
-    iotdata_node_diagnostics_flush();
 
     if (reset_reason == ESP_RST_BROWNOUT && _RTC_DATA_VALID(app_state.operating, STATE_MAGIC) && app_state.operating->battery_mv > 0)
         ESP_LOGE(__tag_app, "boot: BROWNOUT -- the last reading before it was %dmV", (int)app_state.operating->battery_mv);
 
     if (restarted)
         app_state.operating->restarts++; /* zeroed below on a cold boot, as the template does */
-    const bool cold_boot = reset_reason == ESP_RST_USB || !_RTC_DATA_VALID(app_state.operating, STATE_MAGIC);
+    /* THIS BLOCK IS WHY THE SHARED BOOT STEPS ARE TWO FUNCTIONS AND NOT ONE (2026-11-27): the
+       brownout line above has to read the RTC struct BEFORE this wipes it, and the capability set
+       lives inside that same struct -- so the recorder and the capabilities cannot be one call
+       here. See iotdata_node_platform.h. */
+    const bool cold_boot = IOTDATA_NODE_PLATFORM_COLD_BOOT(app_state.operating, STATE_MAGIC);
     if (cold_boot) {
         _RTC_DATA_INIT(app_state.operating, STATE_MAGIC);
         iotdata_node_identity_t identity;
@@ -526,18 +547,16 @@ bool app_init(void) {
             ESP_LOGI(__tag_app, "board: %s", iotdata_node_identity_str(ibuf, sizeof(ibuf), &identity));
         else
             ESP_LOGW(__tag_app, "board: %s", iotdata_node_identity_str(ibuf, sizeof(ibuf), &identity));
-        iotdata_node_version_caps_init(&app_state.operating->caps);
-        if ((app_state.operating->gnss_present = (gnss_setup(&gnss_config_default) == ESP_OK)))
-            iotdata_node_version_caps_add(&app_state.operating->caps, IOTDATA_NODE_VERSION_CAPS_SENSOR, IOTDATA_NODE_VERSION_SENSOR_GNSS);
-        else
-            ESP_LOGW(__tag_app, "gnss: no module answered on tx=GPIO%d rx=GPIO%d", (int)PIN_GNSS_UART_TX, (int)PIN_GNSS_UART_RX);
     }
     iotdata_node_attach(&app_state.operating->node, &app_state.running->iotdata_node_cfg); /* every boot: the node lives in RTC, its config does not */
 
-    char vbuf[IOTDATA_NODE_VERSION_STR_MAX + 1];
-    ESP_LOGI(__tag_app, "version: %s", iotdata_node_version_str(vbuf, sizeof(vbuf), &(const iotdata_node_version_t){ .caps = &app_state.operating->caps }));
-    if (!iotdata_node_version_stamp_is_real())
-        ESP_LOGW(__tag_app, "version: build stamp is unset -- this binary cannot say when it was built");
+    if (!iotdata_node_platform_begin(&(const iotdata_node_platform_conf_t){
+            .caps = &app_state.operating->caps,
+            .caps_fn = survey_platform_caps,
+            .cold_boot = cold_boot,
+            .print_fn = survey_platform_print,
+        }))
+        return false;
 
     // protocol settings start from defaults with or without a store to load over them
     iotdata_node_settings_defaults(&app_state.running->settings, iotdata_node_station(&app_state.operating->node));

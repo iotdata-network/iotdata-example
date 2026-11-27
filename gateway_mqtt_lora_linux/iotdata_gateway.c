@@ -233,6 +233,22 @@ static int gateway_directory_writable(const char *const dir) {
     return 0;
 }
 
+/* The node layer's boot lines, in this application's logging -- see iotdata_node_platform_print_fn.
+   PLATFORM_LOG_* is an ordered ceiling (ERROR 1 < WARN 2 < INFO 3), and the newline is ours because
+   that is this application's line convention and not the node layer's business. */
+static void gateway_platform_print(const platform_log_level_t level, const char *const what, const char *const detail) {
+    if (level <= PLATFORM_LOG_WARN)
+        PRINTF_WARN("%s: %s\n", what, detail);
+    else
+        PRINTF_INFO("%s: %s\n", what, detail);
+}
+
+/* WHAT A GATEWAY CAN DO. Through the caps hook since 2026-11-27, which is the gateway joining the
+   shared boot steps it was excluded from -- see iotdata_node_platform.h. */
+static void gateway_platform_caps(iotdata_node_version_caps_t *const caps) {
+    iotdata_node_version_caps_add(caps, IOTDATA_NODE_VERSION_CAPS_RADIO, IOTDATA_NODE_VERSION_RADIO_E22);
+}
+
 static void gateway_blackbox_begin(void) {
     char path[256];
     const uint32_t max_seconds = iotdata_node_config_u32(BLACKBOX_MAX_SECONDS);
@@ -491,15 +507,26 @@ int main(int argc, char *argv[]) {
 
     PRINTF_INFO("starting (iotdata gateway: variants=%d, features=mesh,dedup,stats,mqtt)\n", IOTDATA_VARIANT_MAPS_COUNT);
 
-    iotdata_node_version_caps_init(&state->iotd_caps);
-    iotdata_node_version_caps_add(&state->iotd_caps, IOTDATA_NODE_VERSION_CAPS_RADIO, IOTDATA_NODE_VERSION_RADIO_E22);
-    char vbuf[IOTDATA_NODE_VERSION_STR_MAX + 1];
-    PRINTF_INFO("version: %s\n", iotdata_node_version_str(vbuf, sizeof(vbuf), &(const iotdata_node_version_t){ .caps = &state->iotd_caps }));
-    if (!iotdata_node_version_stamp_is_real())
-        PRINTF_WARN("version: build stamp is unset -- this binary cannot say when it was built\n");
-
+    /* THE RECORDER FIRST, and it is this application's own rather than the shared step: a host is
+       TOLD its directory and bounds out of the config file just read, calls the event a START
+       rather than a BOOT or a WAKE because a process has neither booted nor woken, and is the only
+       thing that can report why a path was not writable. See iotdata_node_diagnostics_begin_conf
+       and the note in iotdata_node_platform.h. */
     BUFFER_POOL_INIT(s_pool, BUFFER_SLOTS_TOTAL, BUFFER_LENGTH_TOTAL, BUFFER_LENGTH_PREFIX);
     gateway_blackbox_begin();
+
+    /* AND THEN THE SHARED STEPS, which this application was excluded from until 2026-11-27 -- not
+       because a gateway is different but because the old version was inside `#if PLATFORM_ESP32`
+       and owned an _RTC_DATA_ static. `cold_boot` is unconditionally true: a process keeps no
+       reset-surviving state, so there is no magic to validate and every start builds the
+       capability set afresh. */
+    if (!iotdata_node_platform_begin(&(const iotdata_node_platform_conf_t){
+            .caps = &state->iotd_caps,
+            .caps_fn = gateway_platform_caps,
+            .cold_boot = true,
+            .print_fn = gateway_platform_print,
+        }))
+        return ret;
     gateway_content_begin(hw_time_ms(), iotdata_node_settings_station(&gateway_settings));
     gateway_state_begin(&state->store_state, &(const store_conf_t){ .directory = iotdata_node_config_string(STATE) });
     iotdata_node_init(&state->inode, iotdata_node_settings_station(&gateway_settings), &state->store_state.node, STATE_NODE_TAG);
