@@ -171,6 +171,10 @@ static bool on_lora_changed(const iotdata_node_config_row_t *row, const iotdata_
 }
 #include "iotdata_node_config_content.h"
 
+/* AFTER the table above: the `conf` verb reads the EXPANDED config table, which is why this
+   include is here and not with the other console headers. See the file itself. */
+#include "iotdata_node_console_config.h"
+
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // CONSOLE
 // -----------------------------------------------------------------------------------------------------------------------------------------

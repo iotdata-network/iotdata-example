@@ -19,6 +19,7 @@ check: $(SCRIPT)
 	node --check $(SCRIPT)
 	@echo "syntax OK"
 	@$(MAKE) --no-print-directory check-vocabulary
+	@$(MAKE) --no-print-directory check-takes
 
 # Every command this script offers must exist in iotdata_node_control.h, because THAT is what the
 # gateway resolves a `cmd` against -- a name only this side knows travels over MQTT and comes back
@@ -50,6 +51,29 @@ check-vocabulary: $(SCRIPT)
 	  echo "add them to $(SCRIPT), or to VOCABULARY_SKIP if they are deliberately node-only"; exit 1; fi; \
 	echo "vocabulary OK"
 .PHONY: check-vocabulary
+
+# EVERY `takes` MUST HAVE A BRANCH THAT READS IT. `takes` is a free-form string shared between the
+# command table and buildRequest, and nothing made the two agree -- so when `stat` was given keys on
+# 2026-11-26 and its `takes` became 'scope+keys', the branch that used to read 'scope' stopped
+# matching and EVERY scope word was dropped in silence. The node reads an absent STATUS scope as the
+# default set (node|mesh|content), so `stat content` and `stat node` answered the same thing and
+# every assertion on them still passed, while `stat node-peers`, `stat filters` and `stat mesh-peers`
+# became unreachable from a manager: each asked for a table and got the default back. Found
+# 2026-12-02, by which time it had also happened to `conf`.
+#
+# THE DEAD DIRECTION IS A WARNING AND NOT A FAILURE: a branch no command declares is unreachable
+# code, which costs nothing and may be a command about to be added.
+check-takes: $(SCRIPT)
+	@grep -oE "takes: '[a-z+]+'" $(SCRIPT) | sed "s/takes: //" | tr -d "'" | sort -u > .takes.decl; \
+	grep -oE "spec\.takes === '[a-z+]+'" $(SCRIPT) | sed "s/spec.takes === //" | tr -d "'" | sort -u > .takes.disp; \
+	missing=`comm -23 .takes.decl .takes.disp`; \
+	dead=`comm -13 .takes.decl .takes.disp`; \
+	rm -f .takes.decl .takes.disp; \
+	if [ -n "$$dead" ]; then echo "takes: a branch no command declares (unreachable):"; echo "$$dead" | sed 's/^/  /'; fi; \
+	if [ -n "$$missing" ]; then echo "takes: DECLARED BY A COMMAND AND READ BY NO BRANCH -- its arguments are silently dropped:"; \
+	  echo "$$missing" | sed 's/^/  /'; exit 1; fi; \
+	echo "takes OK"
+.PHONY: check-takes
 
 format:
 	@command -v prettier >/dev/null && prettier --write $(SCRIPT) || echo "prettier not installed, skipping"

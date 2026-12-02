@@ -85,6 +85,9 @@ BUFFER_POOL_DECLARE(t_pool, TEST_POOL_COUNT, TEST_FRAME_MAX + 8);
 #include "iotdata_node_down.h" /* after iotdata_node.h: it reads RECEIVE advertisements */
 #include "iotdata_node_utils.h"
 #include "iotdata_node_version.h"
+/* the STATUS groups this build has, before status.h seals the set (see the umbrella) */
+#include "iotdata_node_status_mesh.h"
+#include "iotdata_node_status_content.h"
 #include "iotdata_node_status.h"
 #include "iotdata_node_config.h" /* the record helpers ctrl.h uses to build a config write */
 #include "iotdata_node_control.h"
@@ -136,6 +139,10 @@ static iotdata_node_t t_inode;
 #include "iotdata_gateway_conf.h"
 #include "iotdata_node_config.h"
 #include "iotdata_gateway_conf.h"
+
+/* AFTER the table above: the `conf` verb reads the EXPANDED config table, which is why this
+   include is here and not with the other console headers. See the file itself. */
+#include "iotdata_node_console_config.h"
 
 #include "iotdata_gateway_mesh.h"
 #include "iotdata_gateway_ddup.h"
@@ -2610,7 +2617,12 @@ static bool test_content_volume_json(void) {
     ASSERT(strstr(out, "\"content_chunks_wanted\":30") != NULL);
     ASSERT(strstr(out, "\"content_idle_avg_secs\":7") != NULL);
     ASSERT(strstr(out, "\"content_space_free_bytes\":65536") != NULL);
-    ASSERT(strstr(out, "\"content_persistent\":1") != NULL);
+    /* A BOOLEAN, NOT THE NUMBER IT TRAVELS AS. This line pinned `:1' until 2026-12-02, which is
+       how the missing decoder survived: content had no JSON decoder at all, so the generic path
+       rendered its u8 as a number while the mesh's identical `mesh_accepting' rendered `true'.
+       The assertion was pinning the defect -- worth remembering as a shape, since a test that
+       records current behaviour is indistinguishable from one that requires correct behaviour. */
+    ASSERT(strstr(out, "\"content_persistent\":true") != NULL);
     /* AND NO OBJECT IS NAMED, which is the point of the whole move: a health report must not grow
        with a node's disk. The key is matched WITH ITS QUOTES, because `content_id` is a prefix of
        `content_idle_avg_secs` and the bare substring is in every one of these reports. */

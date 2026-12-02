@@ -191,6 +191,10 @@ static bool lora_packet_write(const uint8_t *const packet, const int length) {
 #define IOTDATA_NODE_CONSOLE_PREFIX() _log_stamp(stdout, 'C')
 #define BLACKBOX_CLOCK                iotdata_node_blackbox_clock_wall
 
+/* THIS NODE RUNS THE MESH PROTOCOL, so STATUS carries the mesh group. Stated here, beside the
+   umbrella include it configures, rather than in the build system: it is a fact about this
+   application and the next person reads it where the includes are. */
+#define IOTDATA_NODE_MESH 1
 #include "iotdata_node_platform.h"
 #include "iotdata_node_down.h"
 #include "iotdata_node_stations.h"
@@ -209,6 +213,10 @@ static bool gateway_config_changed(const iotdata_node_config_row_t *row, const i
 #include "iotdata_gateway_conf.h"
 #include "iotdata_node_config.h"
 #include "iotdata_gateway_conf.h"
+
+/* AFTER the table above: the `conf` verb reads the EXPANDED config table, which is why this
+   include is here and not with the other console headers. See the file itself. */
+#include "iotdata_node_console_config.h"
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // CONSOLE

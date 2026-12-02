@@ -207,7 +207,20 @@ const COMMANDS = {
         keys: 'any verb-bearing subject (node | mesh | status | diagnostics | content), any number   (default: all)',
     },
     'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope+keys', scopes: 'node | mesh | node-peers | filters | mesh-peers | content | all, comma-separated   (default: node,mesh)   (stations and peers still accepted)', keys: 'a scope first, then any of that scope\'s field names (uptime-s, supply-mv, mesh-cost, ...); none means every field' },
-    'conf': { summary: "request CONFIG — the device's own settable values" },
+    /* A ROW IS ADDRESSED BY A TWELVE-BIT ID AND NEVER BY A NAME, which is the decision conf-set
+       records at length below: the gateway resolves no names and should not, so a NAME is the
+       console's question and an ID is the protocol's.
+       UNTIL 2026-12-02 THIS DECLARED NO ARGUMENTS AT ALL, so the row selection the node has taken
+       since 2026-11-26 (ARG_SCOPE_CONFIG_IDS) could not be produced by any manager -- and the
+       failure was the worst of the three available: an unknown positional is DROPPED here, so
+       `conf 0x0F0` asked the unqualified question and the whole table came back looking like the
+       answer about one row. The same hole `sett` was in, found the same way. */
+    'conf': {
+        summary: "request CONFIG — the device's own settable values",
+        takes: 'scope+rows',
+        scopes: 'all | written   (default: all)',
+        rows: '<id> [<id> ...] after the scope word, in hex (0x0F0) or decimal   (default: every row)',
+    },
     'conf-set': { summary: 'write one or more config values', takes: 'config', config: '<id>:<type>=<value> ...   e.g. 0x051:u8=20 0x042:u32=300000' },
     'sett': {
         summary: 'request SETTINGS — the station id and the reporting schedule',
@@ -356,6 +369,17 @@ const CONFIG_TYPES = { bool: 0, u8: 1, i8: 2, u16: 3, i16: 4, u32: 5, i32: 6, u6
  * wire carries the type in its own header. Nothing here validates the VALUE: the node owns the
  * bounds, and it answers with what is now true — so a refused value is simply absent from the reply.
  */
+/* ONE ROW ID, for the READ side. An assignment carries a type because a write is not
+   self-describing; a read needs the id alone, since the reply states each row's type itself. The
+   bound is CONFIG's own -- twelve bits, which is why a row id is not a kvr key and travels as a
+   u16 -- and ZERO IS REFUSED rather than sent, because the node's parser drops a 0 id and the
+   request would quietly become the unqualified one. */
+function parseConfigRow(name, word) {
+    const id = Number.parseInt(word, String(word).toLowerCase().startsWith('0x') ? 16 : 10);
+    if (!Number.isInteger(id) || id <= 0 || id > 0x0fff) throw new Error(`${name}: row '${word}' is not an id in 0x001..0xFFF`);
+    return id;
+}
+
 function parseConfigAssignments(args) {
     if (args.length === 0) throw new Error('conf-set: needs at least one <id>:<type>=<value>');
     return args.map((a) => {
@@ -479,6 +503,39 @@ function buildRequest(name, args) {
         const ids = args.slice(1).map((w) => parseContent(name, w));
         if (ids.length === 1) req.content = ids[0];
         else if (ids.length > 1) req.content = ids;
+    } else if (spec.takes === 'scope+keys') {
+        /* THE SCOPE FIRST AND ITS FIELD NAMES AFTER IT, as `[scope][key:u8]*' on the wire -- so a
+           key cannot be named without a scope to put it after, which is also what the help says.
+           FOUND MISSING 2026-12-02, and it had been missing since `stat` grew keys on 2026-11-26:
+           the command declared `scope+keys` and no branch here read it, so EVERY scope word was
+           dropped in silence. The node reads an absent scope as STATUS_SCOPE_DEFAULT, which is
+           node|mesh|content -- so `stat content` and `stat node` answered the same thing and the
+           assertions on them passed, while the three TABLE scopes (node-peers, filters,
+           mesh-peers) were simply unreachable from a manager: each one asked for a table and got
+           the default set back. Exactly the `conf` fault above, in the one command most used.
+           THE SCOPE WORD IS CHECKED HERE, which the NODE deliberately does not do -- its parser is
+           lenient because a member name has already said what the word was for. That leniency is
+           what made this silent, so the check belongs on this side, where the operator is. */
+        if (args[0] !== undefined) {
+            const SCOPES = ['node', 'mesh', 'node-peers', 'mesh-peers', 'filters', 'content', 'all', 'stations', 'peers'];
+            const words = args[0].split(',').map((w) => w.trim()).filter((w) => w.length > 0);
+            const unknown = words.filter((w) => !SCOPES.includes(w));
+            if (words.length === 0 || unknown.length > 0)
+                throw new Error(`${name}: '${unknown.join(',') || args[0]}' is not a scope -- name the scope first (${SCOPES.join(' | ')}), then the field names`);
+            req.scope = words.join(',');
+            if (args.length > 1) req.keys = args.slice(1).join(',');
+        }
+    } else if (spec.takes === 'scope+rows') {
+        /* THE SCOPE FIRST AND THE IDS AFTER IT, as `[scope][id:u16]*' on the wire -- the same order
+           and the same reason as scope+content above. AND THE SCOPE WORD IS CHECKED HERE, for the
+           reason that one is: `conf 0x0F0` would otherwise travel as the scope word "0x0F0", which
+           a node reads as scope ALL with no ids, and its whole table would come back as the answer
+           about one row. */
+        if (args[0] !== undefined && !['all', 'written'].includes(args[0]))
+            throw new Error(`${name}: '${args[0]}' is not a scope -- name the scope first (all|written), then the row ids`);
+        if (args[0] !== undefined) req.scope = args[0];
+        const rows = args.slice(1).map((w) => parseConfigRow(name, w));
+        if (rows.length > 0) req.rows = rows;
     } else if (spec.takes === 'keys') {
         /* ONE WORD PER KEY, travelling as a comma-separated string -- which the node reads either
            way (a JSON array is accepted too), and a string is what an operator just typed. NO
@@ -544,6 +601,7 @@ function usage() {
         if (c.actions) display.log(`  ${pad}   action: ${c.actions}`);
         if (c.scopes) display.log(`  ${pad}   scope: ${c.scopes}`);
         if (c.keys) display.log(`  ${pad}   keys: ${c.keys}`);
+        if (c.rows) display.log(`  ${pad}   rows: ${c.rows}`);
     }
 }
 
