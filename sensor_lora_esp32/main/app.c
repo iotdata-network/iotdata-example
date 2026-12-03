@@ -70,7 +70,7 @@ static inline uint8_t ltr390_uvi_8bit(const float uvi) {
     return (uint8_t)lroundf(uvi < 0.0f ? 0.0f : (uvi > SOLAR_UV_INDEX_MAX ? SOLAR_UV_INDEX_MAX : uvi));
 }
 
-static bool packet_build(app_state_t *const as, const iotdata_node_t *const node, uint8_t *const buf, size_t len, size_t *out, const uint16_t station, const uint16_t sequence, const bme280_reading_t *const reading_environment,
+static bool packet_build(app_state_t *const as, iotdata_node_t *const node, uint8_t *const buf, size_t len, size_t *out, const uint16_t station, const uint16_t sequence, const bme280_reading_t *const reading_environment,
                          const ltr390_reading_t *const reading_ltr390, const battery_reading_t *const battery, uint8_t flags, const bool advertise_receive) {
 
     static iotdata_encoder_t enc;
