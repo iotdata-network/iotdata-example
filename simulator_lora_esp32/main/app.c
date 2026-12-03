@@ -540,6 +540,12 @@ bool app_init(void) {
         s_nodes[i].elapsed_ms = (uint32_t)((uint64_t)IOTDATA_NODE_RECEIVE_EVERY_S * 1000 * (uint32_t)i / (uint32_t)SIM_SENSORS);
         s_confs[i] = s_conf_template;
         s_confs[i].settings = &s_settings[i];
+        /* EACH SIMULATED NODE PRODUCES EXACTLY THE VARIANT IT TRANSMITS, which is why this is set
+           per node and not in the template: the palette is MAC-seeded at runtime, so there is no
+           compile-time constant to put there, and the eight nodes on one board legitimately
+           produce different variants. A board-wide mask would have every node claim the whole
+           palette -- which is the over-report this field exists to end, just at board scope. */
+        s_confs[i].variants_produced = IOTDATA_NODE_VARIANT_BIT(s->variant);
         iotdata_node_attach(&s_nodes[i], &s_confs[i]);
         iotdata_node_settings_defaults(&s_settings[i], s->station_id);
         if (!iotdata_node_settings_attach_as(&s_settings[i], &s_state, SIM_SETTINGS_TAG(s->station_id), &s_settings_default[i]))

@@ -189,7 +189,17 @@ const COMMANDS = {
         takes: 'keys',
         keys: 'hardware | firmware | software | serial | capabilities | image, any number   (default: all six)',
     },
-    'vari': { summary: 'request VARIANT — iotdata variant suite produced' },
+    /* IT DECLARED NO ARGUMENTS AT ALL UNTIL 2026-12-03, so the key selection the node has always
+       accepted for VARIANT could not be produced by any manager -- `vari f1b` published
+       {"cmd":"vari","target":"all"} with the word silently dropped, which is the same failure shape
+       `conf` had for six days. check-takes could not catch it: it compares DECLARED takes against
+       dispatch branches, so a command declaring nothing is invisible to both sides. check-takes-
+       present now requires every `request ...` command to say something. */
+    'vari': {
+        summary: 'request VARIANT — iotdata variant suite produced',
+        takes: 'keys',
+        keys: 'fields | labels | name, each meaning EVERY variant; suffix one with :N for variant N alone (fields:3, labels:0), N being 0..14   (default: all three, every variant)',
+    },
     // TWO WORDS SINCE THE REQUEST SPLIT (2026-11-27): `ctrl request` / `ctrl control` used to pick
     // a half of one inventory, and the halves are two TLVs now -- so `requ` is what you may ASK
     // and `ctrl` what you may TELL.
@@ -206,7 +216,7 @@ const COMMANDS = {
         takes: 'keys',
         keys: 'any verb-bearing subject (node | mesh | status | diagnostics | content), any number   (default: all)',
     },
-    'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope+keys', scopes: 'node | mesh | node-peers | filters | mesh-peers | content | all, comma-separated   (default: node,mesh)   (stations and peers still accepted)', keys: 'a scope first, then any of that scope\'s field names (uptime-s, supply-mv, mesh-cost, ...); none means every field' },
+    'stat': { summary: 'request STATUS — operating status, and the tables', takes: 'scope+keys', scopes: 'node | mesh | node-peers | filters | mesh-peers | content | all, comma-separated   (default: node,mesh,content)   (stations and peers still accepted)', keys: 'a scope first, then any of that scope\'s field names (uptime-s, supply-mv, mesh-cost, ...); none means every field' },
     /* A ROW IS ADDRESSED BY A TWELVE-BIT ID AND NEVER BY A NAME, which is the decision conf-set
        records at length below: the gateway resolves no names and should not, so a NAME is the
        console's question and an ID is the protocol's.
@@ -237,7 +247,13 @@ const COMMANDS = {
             '                        subjects: receive, version, variant, request, control, status, config, diagnostics, content, settings\n' +
             '                        A LIST IS AN ASSIGNMENT, NOT A PATCH: a list that omits a rule removes it.',
     },
-    'diag': { summary: 'request DIAGNOSTICS — diagnostic operations and recordings' },
+    /* NOTHING, AND THAT IS A DECISION RATHER THAN AN OMISSION -- iotdata_node.h says so in as many
+       words: DIAGNOSTICS's two keys are TYPE and DATA, and TYPE is the HEADER that says what the
+       DATA is. They are a framing pair, not independent parts, so narrowing to one yields records
+       with no statement of what they are, or a statement over nothing. What it WANTS to narrow by
+       is a severity floor and a category, and both are still undefined. Said out loud because an
+       absent `takes` and a deliberate one used to look identical. */
+    'diag': { summary: 'request DIAGNOSTICS — diagnostic operations and recordings', takes: 'nothing' },
     'cont': {
         summary: 'request CONTENT — the inventory: what a node holds, or what it offers',
         takes: 'scope+content',
@@ -245,7 +261,10 @@ const COMMANDS = {
             '                        NOT `content manifests`, which prints to the NODE\'s own console and so is\n' +
             '                        only readable if you are standing at it; this comes back over the air',
     },
-    'reports': { summary: 'request every report the node can produce, in type order' },
+    /* NOTHING, because this one is not a subject's request at all: it asks for every reportable
+       subject in turn, so a key selection would have to name keys of a dozen different
+       vocabularies. Narrow by asking the subject instead. */
+    'reports': { summary: 'request every report the node can produce, in type order', takes: 'nothing' },
 
     // --- generic system control ---------------------------------------------------------------
     'boot': { summary: 'restart the node' },

@@ -531,6 +531,15 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                 } else if (args.keys_overflow) {
                     ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "too many keys (at most %u)", (unsigned)IOTDATA_NODE_CONTROL_KEYS_MAX));
                     st->stat_req_bad++;
+                } else if (args.scope_unknown[0] != '\0') {
+                    /* THE SAME RULE AS THE KEY BELOW, and it arrived later only because nobody had
+                       asked the scope axis the question: refused and NAMED, never dropped. A scope
+                       that resolves to nothing is indistinguishable from an absent one, and absent
+                       means the subject's DEFAULT -- so a dropped scope word WIDENS the answer
+                       instead of narrowing it, and `stat node,sideways` came back as the default
+                       three groups looking exactly like a correct reply. */
+                    ctrl_respond_error(st, cmd, snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "'%s' is not a scope", args.scope_unknown));
+                    st->stat_req_bad++;
                 } else if (args.keys_unknown[0] != '\0') {
                     /* NAMED, NOT COUNTED, and refused rather than dropped: a selection missing a
                        word is a narrower question that comes back answered in full confidence.

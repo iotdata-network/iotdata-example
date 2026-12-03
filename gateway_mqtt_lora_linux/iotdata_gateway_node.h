@@ -173,10 +173,14 @@ static int node_build_settings(const node_state_t *st, uint8_t *buf, const size_
    A gateway produces none, and says so with an EMPTY TLV rather than by staying silent -- "I
    produce none" is an answer. Its compiled-in variant table is full, but that table is what it can
    DECODE from everybody else, which is a different question and must not be answered here; the
-   mesh variant it speaks is not a telemetry variant either. A node that does produce telemetry
-   calls iotdata_node_variant_encode() instead (iotdata_node_variant.h). */
+   mesh variant it speaks is not a telemetry variant either.
+   AND SINCE 2026-12-03 THE FRAMEWORK AGREES WITH THIS COMMENT, which it did not before: the
+   builder reported every compiled map, so "produces" and "can decode" were the same question and
+   this override existed to answer the one the shared path got wrong. It is now the SAME CALL every
+   node makes, with the produced set stated -- a gateway's is empty. See IOTDATA_NODE_VARIANT_BIT
+   in iotdata_node.h. */
 static int node_build_variant(__attribute__((unused)) const node_state_t *st, uint8_t *buf, const size_t size) {
-    return iotdata_node_variant_encode_none(buf, size);
+    return iotdata_node_variant_encode(buf, size, NULL, 0, NULL, IOTDATA_NODE_VARIANT_PRODUCES_NONE);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -738,39 +742,56 @@ static void node_json_kvr(node_state_t *st, cJSON *obj, const uint8_t type, cons
         if (type == IOTDATA_NODE_TLV_VERSION && iotdata_node_version_decode_json(obj, name, key, val, vlen)) {
             // empty
         } else if (type == IOTDATA_NODE_TLV_STATUS && iotdata_node_status_decode_json(obj, name, key, val, vlen)) {
-            /* A variant pair carries its variant number inside the value, so render it under that
-               number rather than under the key -- "variant"/"names" repeated would collide. The slots
-               are rendered as slots: a hex blob says nothing about which field sits where, and an
-               empty one is null, which is what the receiver is actually being told. */
-        } else if (type == IOTDATA_NODE_TLV_VARIANT && (key == IOTDATA_NODE_VARIANT_ENTRY || key == IOTDATA_NODE_VARIANT_NAMES)) {
-            const uint8_t variant = iotdata_node_variant_of(val, vlen);
-            if (variant != IOTDATA_NODE_VARIANT_NONE) { /* malformed: dropped rather than misread */
+            /* THE KEY SAYS WHICH VARIANT AND WHICH FLAVOUR, so this groups by the key's index and
+               renders one member per flavour -- `{"variant_0":{"name":..,"fields":[..],"labels":[..]}}`.
+               IT USED TO READ THE VARIANT OUT OF THE VALUE, which is why the value needed a prefix
+               byte and why "variant"/"names" repeated could not simply be used as member names:
+               they collided. Keying by variant removed both problems at once, and the three
+               flavours are exactly the three members this already rendered -- not luck, the
+               flavours were chosen to be what a reader wants separately.
+               The slots are rendered as slots: a hex blob says nothing about which field sits
+               where, and an empty one is null, which is what the receiver is actually being told. */
+        } else if (type == IOTDATA_NODE_TLV_VARIANT) {
+            /* Index 15 is the wildcard and is a REQUEST's word, never a reply's: a node answers
+               with concrete variants. One arriving here is malformed, so it is dropped rather than
+               rendered as a variant_15 that does not exist. */
+            if (!iotdata_node_variant_key_is_all(key)) {
                 char vbuf[16];
-                cJSON *ent = cJSON_GetObjectItem(obj, snprintf_inline(vbuf, sizeof(vbuf), "variant_%u", (unsigned)variant));
+                cJSON *ent = cJSON_GetObjectItem(obj, snprintf_inline(vbuf, sizeof(vbuf), "variant_%u", (unsigned)iotdata_node_variant_key_index(key)));
                 if (!ent)
                     ent = cJSON_AddObjectToObject(obj, vbuf);
                 if (ent) {
-                    if (key == IOTDATA_NODE_VARIANT_ENTRY) {
+                    switch (iotdata_node_variant_key_flavour(key)) {
+                    case IOTDATA_NODE_VARIANT_IDS: {
                         cJSON *const slots = cJSON_AddArrayToObject(ent, "fields");
                         if (slots) {
-                            const size_t n = iotdata_node_variant_decode_entry(val, vlen);
+                            const size_t n = iotdata_node_variant_ids_count(val, vlen);
                             for (size_t i = 0; i < n; i++) {
                                 const uint16_t id = iotdata_node_variant_field_at(val, vlen, i);
                                 cJSON_AddItemToArray(slots, id == IOTDATA_NODE_VARIANT_FIELD_NONE ? cJSON_CreateNull() : cJSON_CreateNumber((double)id));
                             }
                         }
-                    } else {
-                        const char *const vn = iotdata_node_variant_name_at(val, vlen, 0);
-                        if (vn)
-                            cJSON_AddStringToObject(ent, "name", vn);
+                        break;
+                    }
+                    case IOTDATA_NODE_VARIANT_LABELS: {
                         cJSON *const labels = cJSON_AddArrayToObject(ent, "labels");
                         if (labels)
-                            for (size_t i = 1;; i++) {
+                            for (size_t i = 0;; i++) { /* index 0 is SLOT 0 now: the variant's own name has its own key */
                                 const char *const f = iotdata_node_variant_name_at(val, vlen, i);
                                 if (!f)
                                     break;
                                 cJSON_AddItemToArray(labels, cJSON_CreateString(f));
                             }
+                        break;
+                    }
+                    case IOTDATA_NODE_VARIANT_NAME: {
+                        const char *const vn = iotdata_node_variant_name_at(val, vlen, 0);
+                        if (vn)
+                            cJSON_AddStringToObject(ent, "name", vn);
+                        break;
+                    }
+                    default:
+                        break; /* a flavour this gateway does not know: left out rather than guessed at */
                     }
                 }
             }

@@ -20,6 +20,7 @@ check: $(SCRIPT)
 	@echo "syntax OK"
 	@$(MAKE) --no-print-directory check-vocabulary
 	@$(MAKE) --no-print-directory check-takes
+	@$(MAKE) --no-print-directory check-takes-present
 
 # Every command this script offers must exist in iotdata_node_control.h, because THAT is what the
 # gateway resolves a `cmd` against -- a name only this side knows travels over MQTT and comes back
@@ -63,8 +64,13 @@ check-vocabulary: $(SCRIPT)
 #
 # THE DEAD DIRECTION IS A WARNING AND NOT A FAILURE: a branch no command declares is unreachable
 # code, which costs nothing and may be a command about to be added.
+#
+# `nothing` IS EXCLUDED FROM THE DECLARED SET, because it names the ABSENCE of arguments -- there is
+# by definition no branch to read it, so it would land in `missing` and fail for being what it says.
+# It exists so that "this command takes no arguments" can be WRITTEN DOWN: an absent `takes` and a
+# deliberate one were indistinguishable, which is the hole check-takes-present now closes.
 check-takes: $(SCRIPT)
-	@grep -oE "takes: '[a-z+]+'" $(SCRIPT) | sed "s/takes: //" | tr -d "'" | sort -u > .takes.decl; \
+	@grep -oE "takes: '[a-z+]+'" $(SCRIPT) | sed "s/takes: //" | tr -d "'" | sort -u | grep -v '^nothing$$' > .takes.decl; \
 	grep -oE "spec\.takes === '[a-z+]+'" $(SCRIPT) | sed "s/spec.takes === //" | tr -d "'" | sort -u > .takes.disp; \
 	missing=`comm -23 .takes.decl .takes.disp`; \
 	dead=`comm -13 .takes.decl .takes.disp`; \
@@ -74,6 +80,13 @@ check-takes: $(SCRIPT)
 	  echo "$$missing" | sed 's/^/  /'; exit 1; fi; \
 	echo "takes OK"
 .PHONY: check-takes
+
+# AND EVERY REQUEST COMMAND MUST DECLARE SOMETHING, which check-takes above cannot see: it compares
+# declared values against dispatch branches, so a command declaring NO `takes` at all is absent from
+# both sides and passes. That is the case that actually shipped -- twice. See the script's own notes.
+check-takes-present: $(SCRIPT)
+	@node check_takes_present.js
+.PHONY: check-takes-present
 
 format:
 	@command -v prettier >/dev/null && prettier --write $(SCRIPT) || echo "prettier not installed, skipping"

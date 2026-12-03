@@ -308,6 +308,12 @@ static state_running_t _state_running = { .iotdata_node_cfg = {
                                               .config_build_written = _app_config_build_written,
                                               .config_apply = _app_config_apply,
                                               .packet_max = LORA_PACKET_SIZE_MAX,
+                                              /* AN INSTRUMENT ORIGINATES NO TELEMETRY. This node
+                                                 reports what it HEARS, through SURVEY's own control
+                                                 records, and never encodes a data packet -- there is
+                                                 no iotdata_encode_begin in this app. So its produced
+                                                 set is empty, stated rather than defaulted. */
+                                              .variants_produced = IOTDATA_NODE_VARIANT_PRODUCES_NONE,
                                               .receive_always = true, /* it listens continuously, so any command finds it */
                                           } };
 
