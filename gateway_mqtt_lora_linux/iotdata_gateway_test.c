@@ -782,6 +782,51 @@ static bool test_process_forward_after_direct_not_republished(void) {
     return true;
 }
 
+/*
+ * A DOWN FRAME HEARD OFF THE AIR IS NOT A NODE'S TELEMETRY -- doc/node.md finding 20, and the
+ * assertion the three sightings on iotdata/variant/weather_station/FFF never had.
+ *
+ * node_on_packet had this covered for the NODE topic (test_down_echo_is_not_published, which reads
+ * the republish path) and nothing covered the TELEMETRY topic, which is the one that was wrong: a
+ * relay rebroadcasts our command, we hear it at a real RSSI, and the only gate on the way to the
+ * publish was "does this decode?". The sequence is the test rather than the station, so this drives
+ * a UNICAST echo -- the station field of a down frame is the TARGET, so publishing one attributes
+ * our own question to the node we asked -- and station == BROADCAST would not have caught it.
+ *
+ * THE POSITIVE CONTROL IS HALF THE TEST: the same bytes with an uplink sequence must publish, or
+ * this passes for any reason at all (a decode failure, an unknown variant, a fixture that never
+ * reached the publish).
+ */
+static int fwd_test_down_frame(uint8_t *buf, const int size, const uint16_t target, const uint16_t sequence) {
+    const uint8_t args[2] = { IOTDATA_NODE_TLV_VERSION, 0x00u }; /* `vers`, the frame that was seen */
+    iotdata_encoder_t enc;
+    size_t len = 0;
+    if (iotdata_encode_begin(&enc, buf, (size_t)size, 0 /* weather_station */, target, sequence) != IOTDATA_OK || iotdata_encode_tlv(&enc, IOTDATA_NODE_TLV_REQUEST, args, (uint8_t)sizeof(args)) != IOTDATA_OK ||
+        iotdata_encode_end(&enc, &len) != IOTDATA_OK)
+        return -1;
+    return (int)len;
+}
+
+static bool test_process_down_frame_is_not_telemetry(void) {
+    reset_test_helpers();
+    static process_state_t ps;
+    mesh_state_t ms;
+    static stat_state_t ss; /* ~300KB: never on the stack */
+    fwd_test_state_real(&ps, &ms, &ss);
+
+    uint8_t frame[TEST_FRAME_MAX];
+    int n = fwd_test_down_frame(frame, (int)sizeof(frame), 0x057D, IOTDATA_SEQUENCE_DOWN);
+    ASSERT(n > 0);
+    process_sensor_packet(&ps, frame, n, 0, 0x057D, IOTDATA_SEQUENCE_DOWN, "test", "direct", -42);
+    ASSERT_EQ_INT(fwd_test_published(&ss, 0x057D), 0u); /* our own question, not 57D's reading */
+
+    n = fwd_test_down_frame(frame, (int)sizeof(frame), 0x057D, 7u);
+    ASSERT(n > 0);
+    process_sensor_packet(&ps, frame, n, 0, 0x057D, 7u, "test", "direct", -42);
+    ASSERT_EQ_INT(fwd_test_published(&ss, 0x057D), 1u); /* the same bytes, spoken by the node */
+    return true;
+}
+
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // mesh_receive_beacon / route_error
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -4396,6 +4441,7 @@ int main(void) {
     RUN_TEST(process_forward_relayed_reading_published);
     RUN_TEST(process_forward_relayed_reading_once);
     RUN_TEST(process_forward_after_direct_not_republished);
+    RUN_TEST(process_down_frame_is_not_telemetry);
     RUN_TEST(mesh_receive_beacon_rx);
     RUN_TEST(mesh_receive_route_error_rx);
     RUN_TEST(mesh_seq_increments);

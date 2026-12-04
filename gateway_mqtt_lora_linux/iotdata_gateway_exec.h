@@ -107,6 +107,17 @@ static bool process_packet_decodes(process_state_t *const st, const uint8_t *con
 }
 
 void process_sensor_packet(process_state_t *st, const uint8_t *packet_buffer, int packet_length, uint8_t variant, uint16_t station, uint16_t sequence, const char *topic_prefix, const char *via, int packet_rssi_dbm) {
+    /* A DOWN FRAME IS NOT A NODE'S READING, whichever path reached here. The direct dispatcher
+       refuses one branches earlier and says why at length (finding 20); this is the same rule at
+       the one door all three callers share -- the direct admit, the ddup hold release, and a relay's
+       FORWARD, whose inner frame is peeked and admitted exactly as a direct one is. A relay has no
+       reason to forward a command upward, so this is the unreachable half of the rule rather than a
+       second instance of the defect; it is here because the rule belongs where the publish is, and
+       because the next caller of this function will not have read the dispatcher. */
+    if (iotdata_node_is_down(sequence)) {
+        PRINTF_INFO("exec: ECHO to=%03" PRIX16 " via %s -- a down frame is a command, not telemetry; not published\n", station, via ? via : "?");
+        return;
+    }
     // Network-table tracking (per-path counts, dups, sequence gaps) is done by the caller at the
     // dedup point (netw_note_receive), so it also sees suppressed duplicates — which never reach here.
     const iotdata_variant_def_t *vdef;
@@ -406,6 +417,40 @@ void process_packet(process_state_t *st, const uint32_t now_ms) {
                     stat_on_link_rx_mesh_unexpected(st->state_stat, station);
                     PRINTF_INFO("exec: mesh packet unexpected from station=%03" PRIX16 " while not enabled\n", station);
                 }
+            } else if (iotdata_node_is_down(sequence)) {
+                /*
+                 * A DOWN FRAME HEARD OFF THE AIR IS AN ECHO OF A COMMAND, NEVER A NODE'S TELEMETRY,
+                 * and until 2026-12-04 it was published as one (doc/node.md finding 20: seen three
+                 * times on iotdata/variant/weather_station/FFF and once on .../57D, each carrying
+                 * `"sequence":65535` and a REQUEST TLV -- our own question, come back to us).
+                 *
+                 * NOTHING IS LEAKING AND THE RX PATH IS CORRECT: a relay rebroadcasts a down frame
+                 * on behalf of a station it can reach and we cannot, so every command we originate
+                 * returns at a real RSSI off every relay that hears it. The gap was that nothing
+                 * between the radio and the publish asked WHOSE frame it was -- the only gate on
+                 * the telemetry path is "does this decode?", deliberately so (see
+                 * process_packet_decodes), because requiring a TLV broke the plain-sensor shape.
+                 *
+                 * THE SEQUENCE IS THE TEST, NOT THE STATION. IOTDATA_SEQUENCE_DOWN inverts what the
+                 * station field means -- it is the TARGET, not the sender -- so publishing one
+                 * attributes our own command to the node we addressed it to. A broadcast echo
+                 * (station FFF) and a unicast echo (station 57D) are one defect, and only the
+                 * sequence sees both; station == BROADCAST would have caught half of it.
+                 *
+                 * EVERYTHING ON THIS BRANCH'S OTHER SIDE IS AN UPLINK MECHANISM, which is why the
+                 * skip is the whole branch and not a guard at the publish: the dedup ring keys on
+                 * {station, sequence} and every down frame in the fleet shares one sequence, the
+                 * network table would score our own transmit as a reception from its target, and
+                 * the survey would record having HEARD that station.
+                 *
+                 * node_on_packet IS STILL GIVEN IT, because a down frame addressed to us is how a
+                 * second gateway drives this one, and it already has the test that tells another
+                 * originator's command from the echo of our own: iotdata_node_down_acted(), which
+                 * records every frame we send as it goes out.
+                 */
+                if (st->debug)
+                    PRINTF_INFO("exec: ECHO to=%03" PRIX16 " var=%" PRIu8 " len=%d (a down frame off the air is a command, not telemetry)\n", station, variant, packet_length);
+                (void)node_on_packet(st->state_node, rxbuf, (size_t)packet_length, station);
             } else {
                 // Dedup direct receptions against the SAME ring the forward path uses, so a sensor
                 // heard both directly and via a relay publishes once — whichever path adds {station,
