@@ -142,11 +142,11 @@ static bool sim_transmit_min_ok(const iotdata_node_config_row_t *row, const iotd
 static bool sim_transmit_max_ok(const iotdata_node_config_row_t *row, const iotdata_node_config_value_t *v, const struct iotdata_node_config_update *u);
 #define IOTDATA_NODE_CONFIG_ENTRIES(X) \
     /*NAME               id     TYPE min  max                                         default                                     flags                       validate       notify */ \
-    X(SENSORS, 0x001, U8, 1, IOTDATA_NODE_CONFIG_SIMULATOR_SENSORS_MAX, IOTDATA_NODE_CONFIG_SIMULATOR_SENSORS, IOTDATA_NODE_CONFIG_FLAG_REBOOT, NULL, NULL, "how many simulated sensors this board pretends to be") \
-    X(VARIANTS, 0x002, U8, 1, IOTDATA_NODE_CONFIG_SIMULATOR_VARIANTS_MAX, IOTDATA_NODE_CONFIG_SIMULATOR_VARIANTS, IOTDATA_NODE_CONFIG_FLAG_REBOOT, NULL, NULL, "how many telemetry suites to spread across them") \
-    X(EXTRA_FIELDS, 0x003, U8, 1, 100, IOTDATA_NODE_CONFIG_SIMULATOR_EXTRA_FIELDS, 0, NULL, NULL, "extra fields per reading, to vary the packet size") \
-    X(TRANSMIT_MIN_S, 0x004, U16, 1, 3600, (IOTDATA_NODE_CONFIG_SIMULATOR_TRANSMIT_MIN_MS / 1000), 0, sim_transmit_min_ok, NULL, "the shortest gap between simulated transmissions") \
-    X(TRANSMIT_MAX_S, 0x005, U16, 1, 3600, (IOTDATA_NODE_CONFIG_SIMULATOR_TRANSMIT_MAX_MS / 1000), 0, sim_transmit_max_ok, NULL, "the longest, so they do not fall into step") \
+    X(SENSORS, 0x080, U8, 1, IOTDATA_NODE_CONFIG_SIMULATOR_SENSORS_MAX, IOTDATA_NODE_CONFIG_SIMULATOR_SENSORS, IOTDATA_NODE_CONFIG_FLAG_REBOOT, NULL, NULL, "how many simulated sensors this board pretends to be") \
+    X(VARIANTS, 0x081, U8, 1, IOTDATA_NODE_CONFIG_SIMULATOR_VARIANTS_MAX, IOTDATA_NODE_CONFIG_SIMULATOR_VARIANTS, IOTDATA_NODE_CONFIG_FLAG_REBOOT, NULL, NULL, "how many telemetry suites to spread across them") \
+    X(EXTRA_FIELDS, 0x082, U8, 1, 100, IOTDATA_NODE_CONFIG_SIMULATOR_EXTRA_FIELDS, 0, NULL, NULL, "extra fields per reading, to vary the packet size") \
+    X(TRANSMIT_MIN_S, 0x083, U16, 1, 3600, (IOTDATA_NODE_CONFIG_SIMULATOR_TRANSMIT_MIN_MS / 1000), 0, sim_transmit_min_ok, NULL, "the shortest gap between simulated transmissions") \
+    X(TRANSMIT_MAX_S, 0x084, U16, 1, 3600, (IOTDATA_NODE_CONFIG_SIMULATOR_TRANSMIT_MAX_MS / 1000), 0, sim_transmit_max_ok, NULL, "the longest, so they do not fall into step") \
     IOTDATA_NODE_CONFIG_ENTRIES_LORA(X) \
     IOTDATA_NODE_CONFIG_ENTRIES_CONTENT(X)
 
@@ -220,9 +220,9 @@ static iotdata_node_control_result_t sim_node_control(__attribute__((unused)) co
     /* The recorder's own API answers the narrower "was it mine?", and has no refusal to express;
        content's answers all three, so a store that is not mounted or an update switched off comes
        back REFUSED with its condition rather than counted as a serviced command. */
-    case IOTDATA_NODE_TLV_DIAGNOSTICS:
+    case IOTDATA_NODE_SUBJECT_RECORDER:
         return iotdata_node_control_result_of(iotdata_node_diagnostics_control(subject, action, val, vlen));
-    case IOTDATA_NODE_TLV_CONTENT:
+    case IOTDATA_NODE_SUBJECT_STORE:
         return iotdata_node_content_control(subject, action, val, vlen, now_ms, reason);
     default:
         return IOTDATA_NODE_CONTROL_RESULT_UNKNOWN; /* not ours: the node layer counts it unknown */

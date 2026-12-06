@@ -568,7 +568,11 @@ int main(int argc, char *argv[]) {
     if (!node_begin(&state->node_state, &state->inode, &state->iotd_caps, &s_pool, lora_packet_write, ctrl_from_iotdata, exec_node_status_mesh, exec_node_table_count, exec_node_table_row, ctrl_from_iotdata_keys,
                     CTRL_FROM_IOTDATA_KEYS_COUNT, iotdata_node_config_string(MQTT_TOPIC_PREFIX)))
         goto end_mqtt;
-    node_settings_attach(&state->node_state, &gateway_settings, &state->store_state.node);
+    node_settings_attach(&state->node_state, &gateway_settings, &state->store_state.node, ctrl_filters_from_settings, &state->process_state);
+    /* AND APPLY IT ONCE NOW, because the state load is already done by this point: the attach only
+       says who to tell NEXT time. This is the half the retired FILTERS_UPDATE verb could never do --
+       a filter set by hand survived until restart and then silently was not there (I.15). */
+    ctrl_filters_from_settings(&state->process_state, &gateway_settings);
     gateway_content_attach(&state->node_state); /* the offers table can originate now that the node exists */
     mesh_begin(&state->mesh_state, &state->inode, &s_pool, lora_packet_write, ddup_insert_handler, (void *)&state->process_state);
     state->mesh_state.claimed_handler = ddup_claimed_handler; /* a held direct ACK stands down for a lower-id peer's claim */

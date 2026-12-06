@@ -2281,28 +2281,35 @@ static bool test_ctrl_short_names(void) {
         { "{\"cmd\":\"stat\",\"scope\":\"filters\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x08 }, 3 },
         { "{\"cmd\":\"stat\",\"scope\":\"peers\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x10 }, 3 },
         /* a dump is a command, because a scope cannot express "print it on your own console" */
-        { "{\"cmd\":\"node-stations-dump\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x00 }, 3 },
-        { "{\"cmd\":\"node-filters-dump\",\"target\":\"0x123\"}", { 0x04, 0x01, 0x01 }, 3 },
+        { "{\"cmd\":\"node-stations-dump\",\"target\":\"0x123\"}", { 0x40, 0x01, 0x03 }, 3 },
+        { "{\"cmd\":\"node-filters-dump\",\"target\":\"0x123\"}", { 0x40, 0x01, 0x04 }, 3 },
         { "{\"cmd\":\"mesh-peers-dump\",\"target\":\"0x123\"}", { 0x41, 0x01, 0x02 }, 3 },
         { "{\"cmd\":\"mesh-peers-clear\",\"target\":\"0x123\"}", { 0x41, 0x01, 0x01 }, 3 },
-        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"block\",\"target\":\"0x123\"}", { 0x04, 0x04, 0x02, 0x04, 0x56, 0x01 }, 6 },
-        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"allow\",\"target\":\"0x123\"}", { 0x04, 0x04, 0x02, 0x04, 0x56, 0x02 }, 6 },
-        { "{\"cmd\":\"node-filters-update\",\"station\":\"0x456\",\"action\":\"none\",\"target\":\"0x123\"}", { 0x04, 0x04, 0x02, 0x04, 0x56, 0x00 }, 6 },
+        /* THE FILTER WRITE IS A SETTING NOW, so these three golden rows are the SETTINGS records
+           rather than three spellings of one retired verb: key 0x03, then [index][station][action].
+           The action words are the same three; what changed is that each row now has an ADDRESS. */
+        { "{\"cmd\":\"sett-set\",\"set\":{\"filter\":\"7:0x456:block\"},\"target\":\"0x123\"}", { 0x03, 0x04, 0x07, 0x04, 0x56, 0x01 }, 6 },
+        { "{\"cmd\":\"sett-set\",\"set\":{\"filter\":\"7:0x456:allow\"},\"target\":\"0x123\"}", { 0x03, 0x04, 0x07, 0x04, 0x56, 0x02 }, 6 },
+        { "{\"cmd\":\"sett-set\",\"set\":{\"filter\":\"7:0x456:none\"},\"target\":\"0x123\"}", { 0x03, 0x04, 0x07, 0x04, 0x56, 0x00 }, 6 },
         { "{\"cmd\":\"mesh-peers-update\",\"station\":\"0x456\",\"action\":\"remove\",\"target\":\"0x123\"}", { 0x41, 0x04, 0x00, 0x04, 0x56, 0x00 }, 6 },
-        /* the recorder's actions hang off the DIAGNOSTICS subject, where its reports already are */
-        { "{\"cmd\":\"diag-bbox-enable\",\"target\":\"0x123\"}", { 0x06, 0x02, 0x00, 0x01 }, 4 },
-        { "{\"cmd\":\"diag-bbox-disable\",\"target\":\"0x123\"}", { 0x06, 0x02, 0x00, 0x00 }, 4 },
-        { "{\"cmd\":\"diag-bbox-clear\",\"target\":\"0x123\"}", { 0x06, 0x01, 0x01 }, 3 },
-        { "{\"cmd\":\"diag-bbox-dump\",\"target\":\"0x123\"}", { 0x06, 0x01, 0x02 }, 3 },
-        /* the cart hangs off DIAGNOSTICS too, and carries its open/close as a fixed argument the
-           command name chooses -- the same shape as the recorder's enable/disable above */
-        { "{\"cmd\":\"diag-cart-enable\",\"target\":\"0x123\"}", { 0x06, 0x02, 0x03, 0x01 }, 4 },
-        { "{\"cmd\":\"diag-cart-disable\",\"target\":\"0x123\"}", { 0x06, 0x02, 0x03, 0x00 }, 4 },
+        /* the recorder's actions hang off the RECORDER subsystem (0x42), NOT off DIAGNOSTICS (0x06),
+           which is only the report it produces: you clear the recorder, not the report (2026-12-06) */
+        { "{\"cmd\":\"diag-bbox-enable\",\"target\":\"0x123\"}", { 0x42, 0x02, 0x00, 0x01 }, 4 },
+        { "{\"cmd\":\"diag-bbox-disable\",\"target\":\"0x123\"}", { 0x42, 0x02, 0x00, 0x00 }, 4 },
+        { "{\"cmd\":\"diag-bbox-clear\",\"target\":\"0x123\"}", { 0x42, 0x01, 0x01 }, 3 },
+        { "{\"cmd\":\"diag-bbox-dump\",\"target\":\"0x123\"}", { 0x42, 0x01, 0x02 }, 3 },
+        /* the cart rides on RECORDER as it rode on DIAGNOSTICS, and carries its open/close as a fixed
+           argument the command name chooses -- the same shape as the recorder's enable/disable above.
+           It is not the recorder and wants a home of its own: NOTES_ISSUES.md I.18 */
+        { "{\"cmd\":\"diag-cart-enable\",\"target\":\"0x123\"}", { 0x42, 0x02, 0x03, 0x01 }, 4 },
+        { "{\"cmd\":\"diag-cart-disable\",\"target\":\"0x123\"}", { 0x42, 0x02, 0x03, 0x00 }, 4 },
         /* a filter scope is carried even when zero: SCOPE_ALL is a real instruction, where an
            absent STATUS scope already means the default groups */
-        { "{\"cmd\":\"node-filters-clear\",\"target\":\"0x123\"}", { 0x04, 0x02, 0x03, 0x00 }, 4 },
-        { "{\"cmd\":\"node-filters-clear\",\"scope\":\"manual\",\"target\":\"0x123\"}", { 0x04, 0x02, 0x03, 0x01 }, 4 },
-        { "{\"cmd\":\"node-filters-clear\",\"scope\":\"auto\",\"target\":\"0x123\"}", { 0x04, 0x02, 0x03, 0x02 }, 4 },
+        /* THE CLEAR IS A WRITE WITH NO VALUE, and the all/manual/auto scope has no wire form at all
+           any more -- it was three spellings of a verb, and an empty FILTER record now says the one
+           of them that was ever anybody else's business. The node's own learned rows are its own:
+           nothing off the air can drop them, and `mesh clear` on its console is where that went. */
+        { "{\"cmd\":\"sett-set\",\"set\":{\"filter\":\"\"},\"target\":\"0x123\"}", { 0x03, 0x00 }, 2 },
     };
     ctrl_state_t st;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -2319,16 +2326,17 @@ static bool test_ctrl_short_names(void) {
         ctrl_test_drop(&st);
     }
 
-    /* AND HERE IS THE COST OF THE SCHEME, IN LITERAL BYTES. `stat scope=node` and
-       `node-filters-dump` stage the SAME THREE BYTES -- subject STATUS, one byte of value, 0x01 --
-       because STATUS_SCOPE_NODE and ACTION_NODE_FILTERS_DUMP are both 0x01 and the value is read as
-       a scope in one TLV and as an action in the other. Nothing in the entry tells them apart; the
-       TLV TYPE does, and since 2026-11-27 it is the only thing that does.
-       That is the redundancy the fixed key used to carry, deliberately given up (the two were
-       REQUEST 0x00 and CONTROL 0x01, so these two frames differed in their first byte). It is
-       asserted rather than merely noted so that the day somebody reaches for a discriminator inside
-       the value, this test says why there isn't one -- and so the TAG check below, which is now the
-       only guard, is understood to be load-bearing rather than belt-and-braces. */
+    /* AND HERE IS THE COST OF THE SCHEME, PAID BACK, IN LITERAL BYTES (2026-12-06).
+       This block used to assert the opposite of what it asserts now, and the inversion is the whole
+       point of the subsystem split. `stat scope=node` and `node-filters-dump` staged the SAME THREE
+       BYTES -- subject STATUS, one byte of value, 0x01 -- because STATUS_SCOPE_NODE and
+       ACTION_NODE_FILTERS_DUMP were both 0x01, and the value was read as a scope in one TLV and as
+       an action in the other. Nothing in the entry told them apart and the TLV type was the only
+       thing that did, so the tag check was load-bearing and this test said so.
+       NOW THE SUBJECT ITSELF TELLS THEM APART, because a report and a subsystem are different
+       numbers: the question keys on STATUS (0x04) and the command on NODE (0x40). The tag still
+       differs and is still checked -- it is simply no longer the only thing standing between a
+       question and a command. */
     ctrl_test_state(&st);
     ctrl_test_feed(&st, "{\"cmd\":\"stat\",\"scope\":\"node\",\"target\":\"0x123\"}");
     ASSERT(ctrl_staged(&st));
@@ -2336,16 +2344,28 @@ static bool test_ctrl_short_names(void) {
     const uint8_t asked_tag = ctrl_staged_tag(&st);
     memcpy(asked, ctrl_staged_bytes(&st), 3);
     ASSERT_EQ_INT(ctrl_staged_len(&st), 3);
+    ASSERT_EQ_INT(asked[0], IOTDATA_NODE_TLV_STATUS); /* a REPORT subject: the value is a selection */
     ctrl_test_drop(&st);
 
     ctrl_test_state(&st);
     ctrl_test_feed(&st, "{\"cmd\":\"node-filters-dump\",\"target\":\"0x123\"}");
     ASSERT(ctrl_staged(&st));
     ASSERT_EQ_INT(ctrl_staged_len(&st), 3);
-    ASSERT(memcmp(asked, ctrl_staged_bytes(&st), 3) == 0); /* the same bytes */
-    ASSERT(asked_tag != ctrl_staged_tag(&st));             /* and ONLY the tag tells them apart */
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_SUBJECT_NODE); /* a SUBSYSTEM: the value is a verb */
+    ASSERT(memcmp(asked, ctrl_staged_bytes(&st), 3) != 0); /* DIFFERENT bytes, which they were not before */
+    ASSERT(iotdata_node_subject_has_selection(asked[0]) && iotdata_node_subject_has_action(ctrl_staged_bytes(&st)[0]));
+
+    /* AND THEY TRAVEL AS THE SAME TYPE, which is the migration (2026-12-06) and the real test here.
+     *
+     * A fortnight ago these two frames were byte-for-byte identical and only the TLV told them
+     * apart; then the subjects were renumbered so the bytes differ; and now the TLV does NOT differ
+     * either, because every platform word -- question and verb alike -- travels as REQUEST. So the
+     * SUBJECT'S RANGE is the only discriminator left, and it is sufficient: that is what asserting
+     * the tags are EQUAL is for. If a verb were ever staged back into CONTROL this fails, which is
+     * the regression that would quietly hand the application's type back to the platform. */
+    ASSERT(asked_tag == ctrl_staged_tag(&st));
     ASSERT_EQ_INT(ctrl_tag_tlv(asked_tag), IOTDATA_NODE_TLV_REQUEST);
-    ASSERT_EQ_INT(ctrl_tag_tlv(ctrl_staged_tag(&st)), IOTDATA_NODE_TLV_CONTROL);
+    ASSERT_EQ_INT(ctrl_tag_tlv(ctrl_staged_tag(&st)), IOTDATA_NODE_TLV_REQUEST);
     ctrl_test_drop(&st);
     return true;
 }
@@ -2424,6 +2444,23 @@ static bool test_ctrl_table_matches_key_widths(void) {
 
 /* A gateway is a mesh node and owes the same table answers a relay does. These drive its real
    table sources and then read the report back through the same accessors a reader would. */
+/* THE FILTER POLICY ARRIVES AS A SETTING NOW, so the tests below drive that road instead of the
+   retired FILTERS_UPDATE verb: build the SETTINGS records, apply them, and let the gateway's own
+   bridge push them into the live table. That is exactly the path a real write takes
+   (node_settings_write -> apply -> st->filters), so these tests gained a step and lost nothing.
+   `set` is the caller's own settings block, because the policy PERSISTS there now -- which is the
+   thing the verb could never do. */
+static bool filter_write(process_state_t *const ps, iotdata_node_settings_t *const set, const uint8_t index, const uint16_t station, const uint8_t action) {
+    uint8_t kv[32];
+    iotdata_kvr_t b;
+    iotdata_kvr_init(&b, kv, sizeof(kv));
+    const uint8_t rec[IOTDATA_NODE_SETTINGS_FILTER_ENTRY_SIZE] = { index, (uint8_t)(station >> 8), (uint8_t)(station & 0xFFu), action };
+    iotdata_kvr_add(&b, IOTDATA_NODE_SETTINGS_FILTER, rec, (uint8_t)sizeof(rec));
+    const bool moved = iotdata_node_settings_apply(set, kv, b.len);
+    ctrl_filters_from_settings(ps, set);
+    return moved;
+}
+
 static bool test_mesh_node_table_report(void) {
     process_state_t ps;
     mesh_state_t ms;
@@ -2432,7 +2469,9 @@ static bool test_mesh_node_table_report(void) {
     netw_note_receive(&ps.network, 0x0537, 4, 1, NETW_PATH_DIRECT, true, -48, 0, hw_time_ms());
     netw_note_receive(&ps.network, 0x06ED, 0, 1, NETW_PATH_DIRECT, true, -55, 0, hw_time_ms());
     netw_note_beacon(&ps.network, 0x05BF, IOTDATA_MESH_FLAG_ACCEPTING, 1, 7, 0x0001, -61, hw_time_ms());
-    ASSERT(ctrl_from_iotdata(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE, (const uint8_t[]){ 0x0A, 0xF9, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK }, IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE, NULL));
+    iotdata_node_settings_t fset;
+    iotdata_node_settings_defaults(&fset, 0x0123u);
+    (void)filter_write(&ps, &fset, 0u, 0x0AF9u, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK);
 
     ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY), 3);   /* two sensors AND the relay we hear beacon from */
     ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY), 1); /* of those three, one has beaconed */
@@ -2455,7 +2494,10 @@ static bool test_mesh_node_table_report(void) {
     ASSERT(exec_node_table_row(IOTDATA_NODE_STATUS_FILTERS_ENTRY, 0, row));
     ASSERT_EQ_INT(iotdata_node_entry_get_u16(row, 0), 0x0AF9);
     ASSERT_EQ_INT(row[2], IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK);
-    ASSERT_EQ_INT(row[3], IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_MANUAL);
+    /* BYTE 3 IS THE ROW'S INDEX, which is its address in the filter setting. It was `source`
+       (MANUAL/AUTO); the index's top bit says that now, so one byte carries both and they cannot
+       disagree. This row was written at index 0, so it is also manual. */
+    ASSERT_EQ_INT(row[3], 0);
 
     /* an index past the end is refused rather than returning a stale row */
     ASSERT(!exec_node_table_row(IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY, 5, row));
@@ -2491,16 +2533,18 @@ static bool test_mesh_node_table_walks_peers_densely(void) {
     return true;
 }
 
-/* A CONFIG report is config records, and renders as conf-set's own {id,type,value} rows -- the
-   key/length/value walk misread a whole table as nonsense, and a written reply as nothing at all.
-   Built the way a relay encodes it: [id<<4|type], then the value big-endian. */
+/* A CONFIG report is config records, and renders as {id, value-as-hex} rows AND NOTHING MORE: the
+   type is not on the wire and this gateway has no row table for the node that sent them, so the
+   bytes are reported as bytes and the consumer beyond MQTT reads them against the row it asked for.
+   No text sniffing: a binary value that happened to look like text would render as mojibake and
+   read as authoritative. Built the way a relay encodes it -- [key][vlen][value]. */
 static bool test_config_report_json(void) {
     const uint8_t cfg[] = {
-        0x05, 0x85, 0x00, 0x00, 0x01, 0xF4, /* 0x058 u32 = 500: 5BF's reply, as it arrived */
-        0x04, 0x00, 0x01,                   /* 0x040 bool = true */
-        0x0A, 0x14, 0xFF, 0xFB,             /* 0x0A1 i16 = -5 */
-        0x01, 0x2A, 0x03, 'a',  'b',  'c',  /* 0x012 string = "abc" */
-        0x05, 0x95, 0x00, 0x00,             /* 0x059 u32, truncated: dropped, not misread */
+        0x58, 0x04, 0x00, 0x00, 0x01, 0xF4, /* 0x58, four bytes: a u32 on the node, 500 */
+        0x40, 0x01, 0x01,                   /* 0x40, one byte: a bool there, true */
+        0xA1, 0x02, 0xFF, 0xFB,             /* 0xA1, two bytes -- a row in the DEVICE's half */
+        0x12, 0x03, 'a',  'b',  'c',        /* 0x12, three bytes: a string there, length from vlen */
+        0x59, 0x04, 0x00, 0x00,             /* 0x59 claims four and carries two: dropped, not misread */
     };
     cJSON *const root = cJSON_CreateObject();
     ASSERT(root != NULL);
@@ -2508,8 +2552,8 @@ static bool test_config_report_json(void) {
     node_json_kvr(NULL, data, IOTDATA_NODE_TLV_CONFIG, cfg, sizeof(cfg));
     char *const out = cJSON_PrintUnformatted(root);
     ASSERT(out != NULL);
-    ASSERT(strcmp(out, "{\"data\":{\"rows\":[{\"id\":88,\"type\":5,\"value\":500},{\"id\":64,\"type\":0,\"value\":true},"
-                       "{\"id\":161,\"type\":4,\"value\":-5},{\"id\":18,\"type\":10,\"value\":\"abc\"}]}}") == 0);
+    ASSERT(strcmp(out, "{\"data\":{\"rows\":[{\"id\":88,\"value\":\"000001F4\"},{\"id\":64,\"value\":\"01\"},"
+                       "{\"id\":161,\"value\":\"FFFB\"},{\"id\":18,\"value\":\"616263\"}]}}") == 0);
     free(out);
     cJSON_Delete(root);
     return true;
@@ -2926,15 +2970,91 @@ static bool test_ctrl_status_scope_differs_from_node_status(void) {
 static bool test_ctrl_mesh_update_entry_shape(void) {
     ctrl_state_t st;
     ctrl_test_state(&st);
-    ctrl_test_feed(&st, "{\"cmd\":\"node-filters-update\",\"station\":\"0xABC\",\"action\":\"block\",\"target\":\"0x123\"}");
+    /* THE {station, action} ENTRY SHAPE, on the one command that still carries it. It rode on
+       `node-filters-update` until the filter policy became a setting; `mesh-peers-update` has the
+       identical shape and is what this test was always really about. */
+    ctrl_test_feed(&st, "{\"cmd\":\"mesh-peers-update\",\"station\":\"0xABC\",\"action\":\"remove\",\"target\":\"0x123\"}");
     ASSERT(ctrl_staged(&st));
     ASSERT_EQ_INT(ctrl_staged_len(&st), 2 + 1 + IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_TLV_STATUS); /* the SUBJECT is the key */
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_SUBJECT_MESH); /* the SUBJECT is the key, and a verb's subject is a subsystem */
     ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 1 + IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE);
-    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], IOTDATA_NODE_ACTION_MESH_PEERS_UPDATE);
+    ASSERT_EQ_INT((uint16_t)((ctrl_staged_bytes(&st)[3] << 8) | ctrl_staged_bytes(&st)[4]), 0x0ABC);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[5], IOTDATA_NODE_CONTROL_MESH_PEER_NONE);
+    ctrl_test_drop(&st);
+    return true;
+}
+
+/* AN APPLICATION CONTROL COMMAND, by key, with its bytes -- the one road to the CONTROL TLV, and
+   there was none before 2026-12-06. CONTROL is the application's type, so the platform vocabulary
+   cannot name its keys; this is `conf-set`'s answer applied to the other application type. */
+static bool test_ctrl_app_control_send(void) {
+    ctrl_state_t st;
+    ctrl_test_state(&st);
+    /* the relay's own MEASURE: key 0x00, one argument byte -- a sensor mask of environment+solar */
+    ctrl_test_feed(&st, "{\"cmd\":\"ctrl-send\",\"set\":{\"0x00\":\"03\"},\"target\":\"0x123\"}");
+    ASSERT(ctrl_staged(&st));
+    ASSERT_EQ_INT(ctrl_staged_len(&st), 3);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], 0x00); /* the KEY, and it is the application's */
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 1);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], 0x03);
+    /* AND IT TRAVELS AS CONTROL, which is the whole point: a platform verb would go as REQUEST. */
+    ASSERT_EQ_INT(ctrl_tag_tlv(ctrl_staged_tag(&st)), IOTDATA_NODE_TLV_CONTROL);
+    ctrl_test_drop(&st);
+
+    /* A COMMAND THAT TAKES NO ARGUMENT is an empty value, not an absent entry: the key alone is the
+       command, so `0=` must stage two bytes and not be mistaken for a malformed request. */
+    ctrl_test_feed(&st, "{\"cmd\":\"ctrl-send\",\"set\":{\"0\":\"\"},\"target\":\"0x123\"}");
+    ASSERT(ctrl_staged(&st));
+    ASSERT_EQ_INT(ctrl_staged_len(&st), 2);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 0);
+    ctrl_test_drop(&st);
+
+    /* 0x40 IS AN ORDINARY KEY HERE. In REQUEST that number is SUBJECT_NODE and carries verbs; in
+       CONTROL the range rule does not apply, because the whole space is the application's. */
+    ctrl_test_feed(&st, "{\"cmd\":\"ctrl-send\",\"set\":{\"0x40\":\"FF\"},\"target\":\"0x123\"}");
+    ASSERT(ctrl_staged(&st));
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], 0x40);
+    ASSERT_EQ_INT(ctrl_tag_tlv(ctrl_staged_tag(&st)), IOTDATA_NODE_TLV_CONTROL);
+    ctrl_test_drop(&st);
+
+    /* AND THE REFUSALS, each for a reason an operator can act on rather than a silent drop. */
+    ctrl_test_feed(&st, "{\"cmd\":\"ctrl-send\",\"set\":{\"256\":\"00\"},\"target\":\"0x123\"}");
+    ASSERT(!ctrl_staged(&st)); /* a key outside the byte */
+    ctrl_test_feed(&st, "{\"cmd\":\"ctrl-send\",\"set\":{\"0\":\"0\"},\"target\":\"0x123\"}");
+    ASSERT(!ctrl_staged(&st)); /* an odd number of hex digits is half a byte */
+    ctrl_test_feed(&st, "{\"cmd\":\"ctrl-send\",\"set\":{\"0\":\"0g\"},\"target\":\"0x123\"}");
+    ASSERT(!ctrl_staged(&st)); /* not hex */
+    ctrl_test_feed(&st, "{\"cmd\":\"ctrl-send\",\"set\":{},\"target\":\"0x123\"}");
+    ASSERT(!ctrl_staged(&st)); /* nothing to send */
+    return true;
+}
+
+/* AND THE FILTER POLICY'S OWN ROAD: `sett-set filter=<index>:<station>:<action>`, which is what
+   replaced the verb. The record is [index][station:u16][action] under SETTINGS key FILTER. */
+static bool test_ctrl_filter_setting_shape(void) {
+    ctrl_state_t st;
+    ctrl_test_state(&st);
+    ctrl_test_feed(&st, "{\"cmd\":\"sett-set\",\"set\":{\"filter\":\"3:0xABC:block\"},\"target\":\"0x123\"}");
+    ASSERT(ctrl_staged(&st));
+    ASSERT_EQ_INT(ctrl_staged_len(&st), 2 + IOTDATA_NODE_SETTINGS_FILTER_ENTRY_SIZE);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_SETTINGS_FILTER);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], IOTDATA_NODE_SETTINGS_FILTER_ENTRY_SIZE);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[2], 3); /* the ROW's address, which is what made this a setting */
     ASSERT_EQ_INT((uint16_t)((ctrl_staged_bytes(&st)[3] << 8) | ctrl_staged_bytes(&st)[4]), 0x0ABC);
     ASSERT_EQ_INT(ctrl_staged_bytes(&st)[5], IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK);
     ctrl_test_drop(&st);
+    /* AN EMPTY VALUE IS THE CLEAR, and it is a record with no value rather than a verb */
+    ctrl_test_feed(&st, "{\"cmd\":\"sett-set\",\"set\":{\"filter\":\"\"},\"target\":\"0x123\"}");
+    ASSERT(ctrl_staged(&st));
+    ASSERT_EQ_INT(ctrl_staged_len(&st), 2);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_SETTINGS_FILTER);
+    ASSERT_EQ_INT(ctrl_staged_bytes(&st)[1], 0);
+    ctrl_test_drop(&st);
+    /* AND THE DEVICE'S HALF IS NOT WRITABLE FROM HERE, which is the principle being enforced and
+       not merely documented */
+    ctrl_test_feed(&st, "{\"cmd\":\"sett-set\",\"set\":{\"filter\":\"128:0xABC:block\"},\"target\":\"0x123\"}");
+    ASSERT(!ctrl_staged(&st));
     return true;
 }
 
@@ -3217,7 +3337,7 @@ static bool test_node_schedule_drives_the_gateway(void) {
             ASSERT(iotdata_node_settings_rules_set(&set, t, NULL, 0));
     ASSERT(iotdata_node_settings_rules_set(&set, IOTDATA_NODE_TLV_VERSION, &(iotdata_node_settings_rule_t){ .trigger = IOTDATA_NODE_TRIGGER_AT_STARTUP }, 1));
     ASSERT(iotdata_node_settings_rules_set(&set, IOTDATA_NODE_TLV_STATUS, &(iotdata_node_settings_rule_t){ .trigger = IOTDATA_NODE_TRIGGER_ON_PERIOD, .period_m = 10 }, 1));
-    node_settings_attach(&ns, &set, NULL);
+    node_settings_attach(&ns, &set, NULL, NULL, NULL); /* no filter table in this harness */
 
     uint32_t now = 1000;
     node_tick(&ns, now);
@@ -3327,15 +3447,17 @@ static bool test_mesh_node_filter_update_blocks_rx(void) {
 
     ASSERT(filter_allows(&ps.filter, 0x0537)); /* nothing filtered yet */
 
-    const uint8_t block[IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE] = { 0x05, 0x37, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK };
-    ASSERT(ctrl_from_iotdata(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE, block, (uint8_t)sizeof(block), NULL));
+    iotdata_node_settings_t fset;
+    iotdata_node_settings_defaults(&fset, 0x0123u);
+    ASSERT(filter_write(&ps, &fset, 0u, 0x0537u, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK));
     ASSERT(!filter_allows(&ps.filter, 0x0537)); /* blocked */
     ASSERT(filter_allows(&ps.filter, 0x0538));  /* and only that one */
     ASSERT_EQ_INT(filter_count(&ps.filter), 1);
 
-    /* NONE removes it: there is no separate remove command, by design */
-    const uint8_t none[IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE] = { 0x05, 0x37, IOTDATA_NODE_CONTROL_NODE_FILTERS_NONE };
-    ASSERT(ctrl_from_iotdata(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE, none, (uint8_t)sizeof(none), NULL));
+    /* NONE REMOVES THE ROW AT THAT INDEX: there is no separate remove, by design, and the index is
+       what it removes BY -- the station in the record is not read for a NONE. The vocabulary already
+       had the word, which is why the per-entry delete needed no new action. */
+    ASSERT(filter_write(&ps, &fset, 0u, 0x0537u, IOTDATA_NODE_CONTROL_NODE_FILTERS_NONE));
     ASSERT(filter_allows(&ps.filter, 0x0537));
     ASSERT_EQ_INT(filter_count(&ps.filter), 0);
     g_exec = NULL;
@@ -3350,8 +3472,11 @@ static bool test_mesh_node_block_drops_peer(void) {
     stat_on_peer(&ss, 0x05BF, 1, 1, 0);
     ASSERT_EQ_INT(ss.peers_count, 1);
 
-    const uint8_t block[IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE] = { 0x05, 0xBF, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK };
-    ASSERT(ctrl_from_iotdata(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE, block, (uint8_t)sizeof(block), NULL));
+    /* A BLOCK STILL DROPS THE PEER WE ALREADY BELIEVE IN -- the side effect moved from the verb to
+       the bridge, which is also why it now happens when the policy comes back at startup. */
+    iotdata_node_settings_t fset;
+    iotdata_node_settings_defaults(&fset, 0x0123u);
+    ASSERT(filter_write(&ps, &fset, 0u, 0x05BFu, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK));
     ASSERT_EQ_INT(ss.peers_count, 0);
     g_exec = NULL;
     return true;
@@ -3390,10 +3515,20 @@ static bool test_mesh_node_filter_update_takes_a_list(void) {
     stat_state_t ss;
     mesh_node_test_state(&ps, &ms, &ss);
 
-    const uint8_t three[3 * IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE] = {
-        0x05, 0x37, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK, 0x05, 0x38, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK, 0x0A, 0xF9, IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW,
-    };
-    ASSERT(ctrl_from_iotdata(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE, three, (uint8_t)sizeof(three), NULL));
+    /* THREE ROWS IN ONE WRITE, each at its own address -- Matt's "individual or in group" */
+    iotdata_node_settings_t fset;
+    iotdata_node_settings_defaults(&fset, 0x0123u);
+    {
+        uint8_t kv[64];
+        iotdata_kvr_t b;
+        iotdata_kvr_init(&b, kv, sizeof(kv));
+        const uint8_t three[3 * IOTDATA_NODE_SETTINGS_FILTER_ENTRY_SIZE] = {
+            0, 0x05, 0x37, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK, 1, 0x05, 0x38, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK, 2, 0x0A, 0xF9, IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW,
+        };
+        iotdata_kvr_add(&b, IOTDATA_NODE_SETTINGS_FILTER, three, (uint8_t)sizeof(three));
+        ASSERT(iotdata_node_settings_apply(&fset, kv, b.len));
+        ctrl_filters_from_settings(&ps, &fset);
+    }
     ASSERT_EQ_INT(filter_count(&ps.filter), 3);
     ASSERT(!filter_allows(&ps.filter, 0x0537));
     ASSERT(!filter_allows(&ps.filter, 0x0538));
@@ -3844,13 +3979,16 @@ static bool test_config_set_builds_records(void) {
     ASSERT(root != NULL);
     const size_t n = ctrl_config_build(root, out, sizeof(out), &why);
     cJSON_Delete(root);
-    ASSERT_EQ_INT(n, 3u + 6u); /* [id|type]+u8, then [id|type]+u32 */
-    /* 0x051 as u8: the record is (id << 4) | type */
-    ASSERT_EQ_INT(((uint16_t)out[0] << 8) | out[1], (uint16_t)((81u << 4) | 1u));
+    /* THE KVR RECORD since 2026-12-06: [key][vlen][value], and NO TYPE ON THE WIRE. The `type` in
+       the JSON above chose the WIDTH to frame and was not sent -- the node reads the key against its
+       own table. Same size as the old [id:12|type:4][value]: two bytes of head either way. */
+    ASSERT_EQ_INT(n, 3u + 6u); /* key+vlen+u8, then key+vlen+u32 */
+    ASSERT_EQ_INT(out[0], 81u); /* the id IS the key */
+    ASSERT_EQ_INT(out[1], 1u);  /* vlen: one byte of value */
     ASSERT_EQ_INT(out[2], 20u);
-    ASSERT_EQ_INT(((uint16_t)out[3] << 8) | out[4], (uint16_t)((66u << 4) | 5u));
+    ASSERT_EQ_INT(out[3], 66u);
+    ASSERT_EQ_INT(out[4], 4u); /* vlen: four bytes of value */
     ASSERT_EQ_INT(((uint32_t)out[5] << 24) | ((uint32_t)out[6] << 16) | ((uint32_t)out[7] << 8) | out[8], 300000u);
-    ASSERT(iotdata_node_config_rec_id((uint16_t)(((uint16_t)out[3] << 8) | out[4])) == 66u); /* and reads back */
     return true;
 }
 
@@ -3919,7 +4057,10 @@ static bool test_mesh_node_control_keys_are_all_handled(void) {
        keys and is deliberately a literal: what a node advertises is protocol, and changing it
        should mean changing a line that says what it advertises. The module counts stay symbolic,
        so a key added to the recorder or the store lands here without touching this. */
-    ASSERT_EQ_INT(CTRL_FROM_IOTDATA_KEYS_COUNT, 7u + IOTDATA_NODE_DIAGNOSTICS_CONTROL_ACTIONS_COUNT + IOTDATA_NODE_CONTENT_CONTROL_ACTIONS_COUNT);
+    /* FIVE, DOWN FROM SEVEN (2026-12-06): node-filters-update and node-filters-clear retired when
+       the filter policy became SETTINGS key FILTER. A node must not advertise a verb it no longer
+       services, which is exactly what the walk below checks. */
+    ASSERT_EQ_INT(CTRL_FROM_IOTDATA_KEYS_COUNT, 5u + IOTDATA_NODE_DIAGNOSTICS_CONTROL_ACTIONS_COUNT + IOTDATA_NODE_CONTENT_CONTROL_ACTIONS_COUNT);
     /* the advertised list is (subject, action) pairs: every one must be serviced, or a manager is
        sent on a wild goose chase by the node's own inventory */
     for (size_t i = 0; i + 1 < sizeof(ctrl_from_iotdata_keys); i += 2) {
@@ -4556,6 +4697,8 @@ int main(void) {
     RUN_TEST(ctrl_table_matches_key_widths);
     RUN_TEST(ctrl_status_scope_differs_from_node_status);
     RUN_TEST(ctrl_mesh_update_entry_shape);
+    RUN_TEST(ctrl_filter_setting_shape);
+    RUN_TEST(ctrl_app_control_send);
     RUN_TEST(trace_request_shapes_each_leg);
     RUN_TEST(diag_ticks_air_through_their_mesh);
     RUN_TEST(ctrl_response_topic_is_shared);

@@ -371,7 +371,9 @@ static bool exec_node_table_row(const uint8_t entry, const uint8_t index, uint8_
         const filter_entry_t *const e = &st->filter.e[slot];
         iotdata_node_entry_put_u16(row, 0, e->station);
         iotdata_node_entry_put_u8(row, 2, (e->action == FILTER_ALLOW) ? IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW : IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK);
-        iotdata_node_entry_put_u8(row, 3, (e->source == FILTER_AUTO) ? IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_AUTO : IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_MANUAL);
+        /* BYTE 3 IS THE ROW'S INDEX -- its ADDRESS in the filter setting, and the only way a manager
+           can change it. It was `source` (MANUAL/AUTO), which the index's top bit now says. */
+        iotdata_node_entry_put_u8(row, 3, e->index);
         return true;
     }
     default:

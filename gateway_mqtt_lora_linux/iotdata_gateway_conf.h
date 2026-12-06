@@ -44,12 +44,12 @@
 
 #define IOTDATA_NODE_CONFIG_ENTRIES(X) \
     /*  NAME                           id     TYPE    min max                   default                            flags                      validate notify */ \
-    X(CONFIG, 0x001, STRING, 1, 127, CONFIG_FILE_DEFAULT, IOTDATA_NODE_CONFIG_FLAG_LOCAL | IOTDATA_NODE_CONFIG_FLAG_STARTUP, NULL, NULL, "the settings file to read") \
-    X(OVERLAY, 0x002, STRING, 1, 127, CONFIG_OVERLAY_DEFAULT, IOTDATA_NODE_CONFIG_FLAG_LOCAL | IOTDATA_NODE_CONFIG_FLAG_STARTUP, NULL, NULL, "where a setting changed at runtime is written, beside that file") \
-    X(STATE, 0x003, STRING, 1, 127, STATE_PATH_DEFAULT, IOTDATA_NODE_CONFIG_FLAG_LOCAL, NULL, NULL, "the directory this gateway keeps its state in") \
-    X(DEBUG, 0x004, BOOL, 0, 1, false, IOTDATA_NODE_CONFIG_FLAG_LOCAL, NULL, IOTDATA_GATEWAY_NOTIFY, "Debug output (true/false)") \
+    X(CONFIG, 0x080, STRING, 1, 127, CONFIG_FILE_DEFAULT, IOTDATA_NODE_CONFIG_FLAG_LOCAL | IOTDATA_NODE_CONFIG_FLAG_STARTUP, NULL, NULL, "the settings file to read") \
+    X(OVERLAY, 0x081, STRING, 1, 127, CONFIG_OVERLAY_DEFAULT, IOTDATA_NODE_CONFIG_FLAG_LOCAL | IOTDATA_NODE_CONFIG_FLAG_STARTUP, NULL, NULL, "where a setting changed at runtime is written, beside that file") \
+    X(STATE, 0x082, STRING, 1, 127, STATE_PATH_DEFAULT, IOTDATA_NODE_CONFIG_FLAG_LOCAL, NULL, NULL, "the directory this gateway keeps its state in") \
+    X(DEBUG, 0x083, BOOL, 0, 1, false, IOTDATA_NODE_CONFIG_FLAG_LOCAL, NULL, IOTDATA_GATEWAY_NOTIFY, "Debug output (true/false)") \
 \
-    X(LORA_PORT, 0x101, STRING, 1, 127, LORA_PORT_DEFAULT, IOTDATA_NODE_CONFIG_FLAG_LOCAL, NULL, NULL, "the serial device the E22 radio is on") \
+    X(LORA_PORT, 0x084, STRING, 1, 127, LORA_PORT_DEFAULT, IOTDATA_NODE_CONFIG_FLAG_LOCAL, NULL, NULL, "the serial device the E22 radio is on") \
     IOTDATA_NODE_CONFIG_ENTRIES_LORA(X) \
     IOTDATA_NODE_CONFIG_ENTRIES_MESH(X) \
     IOTDATA_NODE_CONFIG_ENTRIES_MESH_GATEWAY(X) \

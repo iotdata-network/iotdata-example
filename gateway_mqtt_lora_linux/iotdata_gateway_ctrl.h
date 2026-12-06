@@ -259,6 +259,72 @@ static void ctrl_diag_dump(void) {
  *
  * Returns the bytes built, or 0 -- with `why` set to something an operator can act on.
  */
+/* AN APPLICATION CONTROL COMMAND, which had NO WAY TO BE SENT until this (2026-12-06).
+ *
+ * CONTROL is the application's type entire -- 256 keys, values the application shapes -- and the
+ * control VOCABULARY is the platform's table, which by definition cannot name a key it does not
+ * own. So the same hole CONFIG already had a lid for: `conf-set` writes rows this gateway has no
+ * table for, because a write needs no vocabulary, only a key and some bytes. This is that, for
+ * CONTROL. `raw` does not substitute: it still resolves its `cmd` against the platform table.
+ *
+ *   {"cmd":"ctrl-send","set":{"0x00":"03"}}      key 0x00, value 0x03
+ *   {"cmd":"ctrl-send","set":{"0":""}}           key 0, no value -- a command that takes none
+ *
+ * THE VALUE IS HEX AND NOTHING ELSE, because this gateway cannot know what any key takes: a typed
+ * grammar here would be inventing a contract on the application's behalf. The operator holds the
+ * device's own documentation; this carries bytes. (The same answer, for the same reason, as a CONFIG
+ * report rendering as hex.) */
+static size_t ctrl_control_build(const cJSON *const root, uint8_t *const out, const size_t size, const char **const why) {
+    const cJSON *const set = cJSON_GetObjectItem(root, "set");
+    if (!cJSON_IsObject(set)) {
+        *why = "ctrl-send needs a \"set\" object of <key>:<hex>, e.g. {\"0x00\":\"03\"}";
+        return 0;
+    }
+    iotdata_kvr_t kv;
+    iotdata_kvr_init(&kv, out, size);
+    bool any = false;
+    const cJSON *e = NULL;
+    cJSON_ArrayForEach(e, set) {
+        if (e->string == NULL)
+            continue;
+        char *end = NULL;
+        const long key = strtol(e->string, &end, 0);
+        if (end == e->string || *end != '\0' || key < 0 || key > 0xFF) {
+            *why = "an application control key is 0..255";
+            return 0;
+        }
+        if (!cJSON_IsString(e) || e->valuestring == NULL) {
+            *why = "a key's value is its argument bytes as HEX, or \"\" for a command that takes none";
+            return 0;
+        }
+        uint8_t val[255];
+        size_t vlen = 0;
+        const char *h = e->valuestring;
+        while (*h) {
+            if (h[1] == '\0' || vlen >= sizeof(val)) {
+                *why = "the value must be an even number of hex digits, and fit one kvr value";
+                return 0;
+            }
+            char byte[3] = { h[0], h[1], '\0' };
+            char *bend = NULL;
+            const long b = strtol(byte, &bend, 16);
+            if (bend != byte + 2) {
+                *why = "the value must be hex digits";
+                return 0;
+            }
+            val[vlen++] = (uint8_t)b;
+            h += 2;
+        }
+        iotdata_kvr_add(&kv, (uint8_t)key, (vlen > 0) ? val : NULL, (uint8_t)vlen);
+        any = true;
+    }
+    if (!any || kv.overflow) {
+        *why = any ? "that does not fit one frame" : "ctrl-send needs at least one <key>:<hex>";
+        return 0;
+    }
+    return kv.len;
+}
+
 static size_t ctrl_settings_build(const cJSON *const root, uint8_t *const out, const size_t size, const char **const why) {
     const cJSON *const set = cJSON_GetObjectItem(root, "set");
     if (!cJSON_IsObject(set)) {
@@ -282,10 +348,72 @@ static size_t ctrl_settings_build(const cJSON *const root, uint8_t *const out, c
             any = true;
             continue;
         }
+        /* THE FILTER POLICY, which replaced `node-filters-update` and `node-filters-clear` when it
+           became a setting (2026-12-06). The value is a comma-separated list of rows:
+         *
+         *     filter=<index>:<station>:<block|allow|none>[,...]      set, re-point or clear a row
+         *     filter=                                               clear the operator's half
+         *
+         * EACH ROW IS ADDRESSED, which is the point: `filter=3:0x537:block` changes row 3 and says
+         * nothing about any other, where the old verb could only restate the pairs it wanted.
+         * `none` clears the row named, and an empty value clears all of the operator's rows -- the
+         * application's half (index >= 0x80) is not writable from here at all. */
+        if (strcmp(e->string, "filter") == 0) {
+            if (!cJSON_IsString(e) || e->valuestring == NULL) {
+                *why = "filter is <index>:<station>:<block|allow|none>[,...], or empty to clear";
+                return 0;
+            }
+            if (e->valuestring[0] == '\0') {
+                iotdata_kvr_add(&kv, IOTDATA_NODE_SETTINGS_FILTER, NULL, 0); /* the empty value: clear */
+                any = true;
+                continue;
+            }
+            const char *p = e->valuestring;
+            while (*p) {
+                char *end = NULL;
+                const long index = strtol(p, &end, 0);
+                if (end == p || *end != ':' || index < 0 || index >= (long)IOTDATA_NODE_SETTINGS_FILTER_INDEX_PROPRIETARY) {
+                    *why = "a filter index is 0..127 -- 128 and up is the device's own half and is not writable";
+                    return 0;
+                }
+                p = end + 1;
+                const long station = strtol(p, &end, 0);
+                if (end == p || *end != ':' || station < 0 || station > (long)IOTDATA_STATION_MAX) {
+                    *why = "a filter row is <index>:<station>:<block|allow|none>";
+                    return 0;
+                }
+                p = end + 1;
+                uint8_t action;
+                if (strncmp(p, "block", 5) == 0)
+                    action = IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK, p += 5;
+                else if (strncmp(p, "allow", 5) == 0)
+                    action = IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW, p += 5;
+                else if (strncmp(p, "none", 4) == 0)
+                    action = IOTDATA_NODE_CONTROL_NODE_FILTERS_NONE, p += 4;
+                else {
+                    *why = "a filter action is block, allow or none";
+                    return 0;
+                }
+                uint8_t rec[IOTDATA_NODE_SETTINGS_FILTER_ENTRY_SIZE];
+                rec[0] = (uint8_t)index;
+                rec[1] = (uint8_t)((uint16_t)station >> 8);
+                rec[2] = (uint8_t)((uint16_t)station & 0xFFu);
+                rec[3] = action;
+                iotdata_kvr_add(&kv, IOTDATA_NODE_SETTINGS_FILTER, rec, (uint8_t)sizeof(rec));
+                any = true;
+                if (*p == ',')
+                    p++;
+                else if (*p != '\0') {
+                    *why = "filter rows are comma-separated";
+                    return 0;
+                }
+            }
+            continue;
+        }
         /* a subject's whole rule list, in the grammar the file and the console use */
         const int subject = iotdata_node_tlv_from_name(e->string);
         if (subject < 0) {
-            *why = "that is not a reportable subject, nor \"station\"";
+            *why = "that is not a reportable subject, nor \"station\" or \"filter\"";
             return 0;
         }
         if (!cJSON_IsString(e) || e->valuestring == NULL) {
@@ -349,13 +477,17 @@ static size_t ctrl_config_build(const cJSON *const root, uint8_t *const out, con
             *why = "id out of range, or a type that has no fixed width";
             return 0;
         }
-        if (at + 2u + w > size) {
+        if (at + IOTDATA_NODE_CONFIG_RECORD_HEAD + w > size) {
             *why = "the write would not fit one frame";
             return 0;
         }
-        const uint16_t rec = (uint16_t)iotdata_node_config_rec(id, type);
-        out[at++] = (uint8_t)(rec >> 8);
-        out[at++] = (uint8_t)rec;
+        /* THE KVR RECORD: [key][vlen][value] since 2026-12-06, and the TYPE IS NOT SENT. The `type`
+           member of the JSON is this tool's LOCAL statement of the value's WIDTH -- how many bytes
+           to frame -- because this gateway has no row table for the target and must be told how wide
+           the row is. The node reads the key against its OWN table and refuses a length that
+           disagrees, which is the only place that knows the row's bounds anyway. */
+        out[at++] = (uint8_t)id;
+        out[at++] = w;
         /* Signed and float go in by their own bit pattern; everything else is the integer. The node
            re-reads it through its own table, so a value that disagrees with the row is refused
            THERE -- which is the only place that knows the bounds. */
@@ -395,6 +527,9 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
         const bool is_survey_cancel = (strcmp(cmd, "survey-cancel") == 0);
         const bool is_config_set = (strcmp(cmd, "conf-set") == 0);
         const bool is_settings_set = (strcmp(cmd, "sett-set") == 0);
+        /* AN APPLICATION CONTROL COMMAND, staged exactly as the two writes are: it needs this path's
+           targeting and queueing and none of its vocabulary. */
+        const bool is_control_send = (strcmp(cmd, "ctrl-send") == 0);
         const bool is_trace = (strcmp(cmd, "trace") == 0);
         if (is_trace) {
             /* leg defaults to UP, which is the common question ("how does this node reach me") and
@@ -476,13 +611,13 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                     st->stat_req_bad++;
                 }
             }
-        } else if (is_config_set || is_settings_set) {
-            /* THE SAME STAGING FOR BOTH, because a write is a write: build the payload, address it,
-               queue it, and let the drain put it in the TLV the tag names. The two differ only in
-               which builder runs and which TLV it travels as. */
-            const char *why = is_settings_set ? "bad sett-set" : "bad conf-set";
+        } else if (is_config_set || is_settings_set || is_control_send) {
+            /* THE SAME STAGING FOR ALL THREE, because none of them is a command from the vocabulary:
+               build the payload, address it, queue it, and let the drain put it in the TLV the tag
+               names. They differ only in which builder runs and which TLV it travels as. */
+            const char *why = is_settings_set ? "bad sett-set" : (is_control_send ? "bad ctrl-send" : "bad conf-set");
             uint8_t built[CTRL_PAYLOAD_CONFIG_MAX];
-            const size_t n = is_settings_set ? ctrl_settings_build(root, built, sizeof(built), &why) : ctrl_config_build(root, built, sizeof(built), &why);
+            const size_t n = is_settings_set ? ctrl_settings_build(root, built, sizeof(built), &why) : (is_control_send ? ctrl_control_build(root, built, sizeof(built), &why) : ctrl_config_build(root, built, sizeof(built), &why));
             uint16_t target = IOTDATA_STATION_BROADCAST;
             const cJSON *const jt = cJSON_GetObjectItem(root, "target");
             if (cJSON_IsString(jt) && jt->valuestring)
@@ -500,8 +635,9 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                     st->stat_req_bad++;
                 } else {
                     (void)buffer_write(st->pool, h, built, (uint16_t)n);
-                    if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, is_settings_set ? CTRL_TAG_SETTINGS : CTRL_TAG_CONFIG, target))
-                        PRINTF_INFO("ctrl: %s target=%03" PRIX16 " -> %zu byte %s\n", cmd, target, n, is_settings_set ? "settings" : "config");
+                    const uint8_t tag = is_settings_set ? (uint8_t)CTRL_TAG_SETTINGS : (is_control_send ? (uint8_t)CTRL_TAG_CONTROL : (uint8_t)CTRL_TAG_CONFIG);
+                    if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, tag, target))
+                        PRINTF_INFO("ctrl: %s target=%03" PRIX16 " -> %zu byte %s\n", cmd, target, n, is_settings_set ? "settings" : (is_control_send ? "control" : "config"));
                     else {
                         ctrl_respond_error(st, cmd, "busy: nothing staged");
                         st->stat_req_bad++;
@@ -611,8 +747,35 @@ static void ctrl_report_filter(const filter_t *const f) {
         ordered = iotdata_node_order_insert(ord, ordered, (int)(sizeof(ord) / sizeof(ord[0])), f->e[i].station, (uint16_t)i);
     for (int k = 0; k < ordered; k++) {
         const filter_entry_t *const e = &f->e[ord[k].slot];
-        PRINTF_INFO("exec:   %03" PRIX16 " %s (%s)\n", e->station, e->action == FILTER_ALLOW ? "allow" : "block", e->source == FILTER_AUTO ? "auto" : "manual");
+        PRINTF_INFO("exec:   [%02" PRIX8 "] %03" PRIX16 " %s (%s)\n", e->index, e->station, e->action == FILTER_ALLOW ? "allow" : "block", filter_entry_source(e) == FILTER_AUTO ? "auto" : "manual");
     }
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------
+
+/* THE POLICY INTO THE LIVE TABLE -- what replaced FILTERS_UPDATE and FILTERS_CLEAR. The OPERATOR's
+   half is rebuilt wholesale because the setting is the authority, and the APPLICATION's half (index
+   >= 0x80) is left alone: it is not in the setting and nothing here may invent or discard it. See
+   relay_filters_from_settings(), which is the same function for the same reason. */
+static void ctrl_filters_from_settings(void *const ctx, const iotdata_node_settings_t *const settings) {
+    process_state_t *const st = (process_state_t *)ctx;
+    if (st == NULL || settings == NULL)
+        return;
+    (void)filter_clear(&st->filter, FILTER_SCOPE_MANUAL);
+    const uint8_t n = iotdata_node_settings_filter_count(settings);
+    for (uint8_t i = 0; i < n; i++) {
+        const iotdata_node_settings_filter_t *const r = iotdata_node_settings_filter_at(settings, i);
+        if (r == NULL)
+            continue;
+        const filter_action_t act = (r->action == IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW) ? FILTER_ALLOW : FILTER_BLOCK;
+        if (!filter_insert(&st->filter, r->index, r->station, act)) {
+            PRINTF_INFO("exec: filters - [%02" PRIX8 "] %03" PRIX16 " dropped, live table full\n", r->index, r->station);
+            continue;
+        }
+        if (act == FILTER_BLOCK) /* make the block take effect on what we already believe */
+            (void)stat_mesh_peer_remove(st->state_stat, r->station);
+    }
+    PRINTF_INFO("exec: filters - %u from settings, %d live\n", (unsigned)n, filter_count(&st->filter));
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -625,20 +788,16 @@ static void ctrl_content_say(const char *const line) {
 
 static iotdata_node_control_result_t ctrl_action_content(const uint8_t action, const uint8_t *const val, const uint8_t vlen, const char **const reason) {
     const iotdata_node_content_emit_fn was = iotdata_node_content_emit_set(ctrl_content_say);
-    const iotdata_node_control_result_t r = iotdata_node_content_control(IOTDATA_NODE_TLV_CONTENT, action, val, vlen, hw_time_ms(), reason);
+    const iotdata_node_control_result_t r = iotdata_node_content_control(IOTDATA_NODE_SUBJECT_STORE, action, val, vlen, hw_time_ms(), reason);
     (void)iotdata_node_content_emit_set(was);
     return r;
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static const uint8_t ctrl_from_iotdata_keys[] = { IOTDATA_NODE_TLV_STATUS,
+static const uint8_t ctrl_from_iotdata_keys[] = { IOTDATA_NODE_SUBJECT_NODE,
                                                   IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP,
-                                                  IOTDATA_NODE_TLV_STATUS,
-                                                  IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE,
-                                                  IOTDATA_NODE_TLV_STATUS,
-                                                  IOTDATA_NODE_ACTION_NODE_FILTERS_CLEAR,
-                                                  IOTDATA_NODE_TLV_STATUS,
+                                                  IOTDATA_NODE_SUBJECT_NODE,
                                                   IOTDATA_NODE_ACTION_NODE_FILTERS_DUMP,
                                                   IOTDATA_NODE_SUBJECT_MESH,
                                                   IOTDATA_NODE_ACTION_MESH_PEERS_UPDATE,
@@ -651,8 +810,11 @@ static const uint8_t ctrl_from_iotdata_keys[] = { IOTDATA_NODE_TLV_STATUS,
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-static bool ctrl_action_node(process_state_t *const st, const uint8_t action, const uint8_t *const val, const uint8_t vlen) {
-    int n = 0;
+/* `val`/`vlen` STAYED IN THE SIGNATURE and nothing in here reads them now: the two NODE actions that
+   took arguments were the filter write and the filter clear, and both retired to SETTINGS. The shape
+   is the app-control seam's, shared with the relay's and the mesh's arms, so it is not narrowed for
+   one of them. */
+static bool ctrl_action_node(process_state_t *const st, const uint8_t action, __attribute__((unused)) const uint8_t *const val, __attribute__((unused)) const uint8_t vlen) {
     switch (action) {
     case IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP:
         PRINTF_INFO("exec: CONTROL - STATIONS_DUMP\n");
@@ -662,36 +824,12 @@ static bool ctrl_action_node(process_state_t *const st, const uint8_t action, co
         PRINTF_INFO("exec: CONTROL - FILTERS_DUMP\n");
         ctrl_report_filter(&st->filter);
         return true;
-    case IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE:
-        for (int i = 0; i + IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE <= (int)vlen; i += IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE) {
-            const uint16_t station = (uint16_t)(((uint16_t)val[i] << 8) | val[i + 1]);
-            if (val[i + 2] == IOTDATA_NODE_CONTROL_NODE_FILTERS_NONE) {
-                const bool removed = filter_remove(&st->filter, station);
-                PRINTF_INFO("exec: CONTROL - FILTERS_UPDATE %03" PRIX16 " none -> %s\n", station, removed ? "removed" : "not present");
-                n++;
-            } else if (val[i + 2] == IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK) {
-                const bool ok = filter_insert(&st->filter, station, FILTER_BLOCK, FILTER_MANUAL);
-                PRINTF_INFO("exec: CONTROL - FILTERS_UPDATE %03" PRIX16 " block -> %s\n", station, ok ? "ok" : "table full");
-                if (ok) /* make the block take effect on what we already believe */
-                    (void)stat_mesh_peer_remove(st->state_stat, station);
-                n++;
-            } else if (val[i + 2] == IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW) {
-                const bool ok = filter_insert(&st->filter, station, FILTER_ALLOW, FILTER_MANUAL);
-                PRINTF_INFO("exec: CONTROL - FILTERS_UPDATE %03" PRIX16 " allow -> %s\n", station, ok ? "ok" : "table full");
-                n++;
-            } else
-                PRINTF_INFO("exec: CONTROL - FILTERS_UPDATE %03" PRIX16 " action=0x%02" PRIX8 " (unknown, ignored)\n", station, val[i + 2]);
-        }
-        if (n > 0)
-            ctrl_report_filter(&st->filter);
-        return true;
-    case IOTDATA_NODE_ACTION_NODE_FILTERS_CLEAR: {
-        const filter_scope_t scope = (vlen >= 1) ? (filter_scope_t)val[0] : FILTER_SCOPE_ALL;
-        PRINTF_INFO("exec: CONTROL - FILTERS_CLEAR scope=%u -> %d cleared\n", (unsigned)scope, filter_clear(&st->filter, scope));
-        ctrl_report_filter(&st->filter);
-        return true;
-    }
-
+    /* FILTERS_UPDATE AND FILTERS_CLEAR WERE HERE and are retired (2026-12-06): the filter policy is
+       SETTINGS key FILTER, so it arrives through iotdata_node_settings_apply() and lands in the live
+       table through ctrl_filters_from_settings(). The `stat_mesh_peer_remove()` a BLOCK did went
+       with it -- dropping a blocked station from what we already believe is a consequence of the
+       POLICY, so it must also happen when the policy comes back from the store at startup, which is
+       something the verb could never do because the verb never persisted anything. */
     default:
         return false; /* not ours: the node layer counts it unknown */
     }
@@ -760,13 +898,13 @@ static iotdata_node_control_result_t ctrl_from_iotdata(const uint8_t subject, co
     /* The mesh tables and the recorder have no refusals to express -- each verb either names
        something this gateway keeps or does not -- so their bools widen to DONE or UNKNOWN. The
        store's answers all three. */
-    case IOTDATA_NODE_TLV_STATUS:
+    case IOTDATA_NODE_SUBJECT_NODE:
         return iotdata_node_control_result_of(ctrl_action_node(st, action, val, vlen));
     case IOTDATA_NODE_SUBJECT_MESH:
         return iotdata_node_control_result_of(ctrl_action_mesh(st, action, val, vlen));
-    case IOTDATA_NODE_TLV_DIAGNOSTICS:
+    case IOTDATA_NODE_SUBJECT_RECORDER:
         return iotdata_node_control_result_of(ctrl_action_diag(action, val, vlen)); /* the recorder is global: no process state */
-    case IOTDATA_NODE_TLV_CONTENT:
+    case IOTDATA_NODE_SUBJECT_STORE:
         return ctrl_action_content(action, val, vlen, reason); /* and so is the store */
     default:
         return IOTDATA_NODE_CONTROL_RESULT_UNKNOWN; /* not ours: the node layer counts it unknown */

@@ -184,7 +184,7 @@ static bool on_lora_changed(const iotdata_node_config_row_t *row, const iotdata_
 
 #define IOTDATA_NODE_CONFIG_ENTRIES(X) \
     /*NAME  id  TYPE  min  max  default  flags  validate  notify */ \
-    X(SURVEY_AUTO_S, 0x001, U16, 5, 3600, 30, 0, NULL, NULL, "seconds between automatic reports, once a long press turns them on") \
+    X(SURVEY_AUTO_S, 0x080, U16, 5, 3600, 30, 0, NULL, NULL, "seconds between automatic reports, once a long press turns them on") \
     IOTDATA_NODE_CONFIG_ENTRIES_LORA(X) \
     IOTDATA_NODE_CONFIG_ENTRIES_CONTENT(X)
 
@@ -244,9 +244,9 @@ static iotdata_node_control_result_t app_node_control(__attribute__((unused)) co
     /* The recorder's own API answers the narrower "was it mine?", and has no refusal to express;
        content's answers all three, so a store that is not mounted or an update switched off comes
        back REFUSED with its condition rather than counted as a serviced command. */
-    case IOTDATA_NODE_TLV_DIAGNOSTICS:
+    case IOTDATA_NODE_SUBJECT_RECORDER:
         return iotdata_node_control_result_of(iotdata_node_diagnostics_control(subject, action, val, vlen));
-    case IOTDATA_NODE_TLV_CONTENT:
+    case IOTDATA_NODE_SUBJECT_STORE:
         return iotdata_node_content_control(subject, action, val, vlen, now_ms, reason);
     default:
         return IOTDATA_NODE_CONTROL_RESULT_UNKNOWN; /* not ours: the node layer counts it unknown */

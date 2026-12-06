@@ -74,10 +74,19 @@ typedef struct {
     iotdata_node_config_build_fn config_build;
     iotdata_node_config_apply_fn config_apply;
     iotdata_node_settings_t *settings;
+    /* Told when the settings block has been written, so the live filter table can be rebuilt from
+       the policy. `filter_t` lives above this layer, so the policy is handed over rather than
+       reached for -- see node_settings_attach. */
+    void (*filters)(void *ctx, const iotdata_node_settings_t *settings);
+    void *filters_ctx; /* `void *` for the scheduler's reason: gateway_state_t is above this layer */
     iotdata_node_state_t *state;
 
     const uint8_t *control_actions;
     uint8_t control_actions_count;
+    /* The CONTROL TLV's own: the application's keys, and the hook that services them. */
+    const uint8_t *control_app_keys;
+    uint8_t control_app_keys_count;
+    iotdata_node_control_result_t (*control_app)(uint8_t key, const uint8_t *val, uint8_t vlen, uint32_t now_ms, const char **reason);
     char topic_from[128]; /* mqtt */
 
     time_t start_time;
@@ -185,12 +194,13 @@ static int node_build_variant(__attribute__((unused)) const node_state_t *st, ui
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
-/* WHAT THIS NODE MAY BE ASKED FOR: the reportable type set, which is the protocol's and so takes no
-   report struct of its own -- that asymmetry with CONTROL below IS the split. */
-static int node_build_request(uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen) {
+/* WHAT MAY BE SENT AS A REQUEST: the askable subjects AND this device's verbs, since the verbs
+   travel here (2026-12-06) -- which is why it takes `st` now, where the reportable type set alone
+   was the protocol's and needed nothing of this device's. */
+static int node_build_request(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
-    return iotdata_node_request_encode(&kv, sel, sellen);
+    return iotdata_node_request_encode(&kv, &(const iotdata_node_control_report_t){ .actions = st->control_actions, .actions_count = st->control_actions_count }, sel, sellen);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -198,7 +208,9 @@ static int node_build_request(uint8_t *buf, const size_t size, const uint8_t *se
 static int node_build_control(const node_state_t *st, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
-    return iotdata_node_control_encode(&kv, &(const iotdata_node_control_report_t){ .actions = st->control_actions, .actions_count = st->control_actions_count }, sel, sellen);
+    /* THE APPLICATION'S CONTROL KEYS (2026-12-06): the verb pairs moved to the REQUEST report with
+       the verbs themselves, and what CONTROL advertises now is what its application implements. */
+    return iotdata_node_control_encode(&kv, st->control_app_keys, st->control_app_keys_count, sel, sellen);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -355,9 +367,8 @@ static int node_entry_variant(void *ctx, uint8_t *buf, const size_t size, const 
     return node_build_variant((node_state_t *)ctx, buf, size);
 }
 static int node_entry_request(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
-    (void)ctx;
     (void)p;
-    return node_build_request(buf, size, sel, sellen);
+    return node_build_request((const node_state_t *)ctx, buf, size, sel, sellen);
 }
 static int node_entry_control(void *ctx, uint8_t *buf, const size_t size, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *p) {
     (void)p;
@@ -508,39 +519,37 @@ static bool node_json_value_is_text(const uint8_t *const val, const uint8_t vlen
 /* A CONFIG payload is config records, [id<<4|type][value], not key/length/value. Each names its row
    and its type, so another node's are read without its table, and come out in conf-set's own shape,
    {id,type,value}: a reply reads as the write it answers, and can be sent back as one. */
+/* A CONFIG REPORT RENDERS AS ID AND RAW BYTES, AND MAKES NO CLAIM ABOUT THEM (2026-12-06).
+ *
+ * The record is a plain kvr -- key, length, value -- and the TYPE is not on the wire: it is inferred
+ * from the row table, which only the node that owns the table has. This gateway does not, and never
+ * will for an arbitrary node, so there is nothing honest to say about the bytes beyond what they are.
+ * Matt, settling it: *"yes it flows back as pure hex and it's up to the application logic (on the
+ * other side of mqtt from the gateway) to act appropriately to whatever the config is (packed,
+ * unpacked, strings, bytes, etc)."* A gateway plugin that translated rows for a known device is a
+ * possible later thing; guessing is not, which is why there is no text-sniffing here -- a binary
+ * value that happened to look like text would render as mojibake and read as authoritative.
+ *
+ * IT USED TO EMIT {"id","type","value"} with a decoded value, which it could do only because the
+ * record carried a type nibble. That byte is gone, and a byte per row on an LPWAN was the reason. */
 static void node_json_config(cJSON *const obj, const uint8_t *const buf, const size_t len) {
     cJSON *const rows = cJSON_AddArrayToObject(obj, "rows");
     size_t at = 0;
     while (rows != NULL && at < len) {
         uint16_t id = 0;
-        uint8_t type = 0;
-        iotdata_node_config_value_t v;
-        const size_t n = iotdata_node_config_record_peek(buf + at, len - at, &id, &type, &v);
+        const uint8_t *raw = NULL;
+        uint8_t vlen = 0;
+        const size_t n = iotdata_node_config_record_peek(buf + at, len - at, &id, &raw, &vlen);
         cJSON *const row = (n > 0) ? cJSON_CreateObject() : NULL;
         if (row == NULL)
-            break; /* truncated, or a type with no width: stop rather than misread the rest */
+            break; /* truncated: stop rather than misread the rest */
         cJSON_AddNumberToObject(row, "id", id);
-        cJSON_AddNumberToObject(row, "type", type);
-        if (type == IOTDATA_NODE_CONFIG_TYPE_BOOL)
-            cJSON_AddBoolToObject(row, "value", v.b);
-        else if (type == IOTDATA_NODE_CONFIG_TYPE_FLOAT)
-            cJSON_AddNumberToObject(row, "value", (double)v.f);
-        else if (type == IOTDATA_NODE_CONFIG_TYPE_STRING) {
-            char s[2 * 255 + 1]; /* the length byte's ceiling, as hex if it is not text */
-            const uint8_t *const p = (const uint8_t *)v.s.p;
-            size_t h = 0;
-            if (node_json_value_is_text(p, (uint8_t)v.s.len)) {
-                memcpy(s, p, v.s.len);
-                h = v.s.len;
-            } else
-                for (uint16_t i = 0; i < v.s.len; i++)
-                    h += (size_t)snprintf(s + h, sizeof(s) - h, "%02X", p[i]);
-            s[h] = '\0';
-            cJSON_AddStringToObject(row, "value", s);
-        } else if (iotdata_node_config_type_is_signed(type))
-            cJSON_AddNumberToObject(row, "value", (double)v.i);
-        else
-            cJSON_AddNumberToObject(row, "value", (double)v.u);
+        char hex[2u * 255u + 1u];
+        size_t h = 0;
+        for (uint8_t i = 0; i < vlen; i++)
+            h += (size_t)snprintf(hex + h, sizeof(hex) - h, "%02X", raw[i]);
+        hex[h] = '\0';
+        cJSON_AddStringToObject(row, "value", hex);
         cJSON_AddItemToArray(rows, row);
         at += n;
     }
@@ -797,16 +806,23 @@ static void node_json_kvr(node_state_t *st, cJSON *obj, const uint8_t type, cons
             }
         } else if (type == IOTDATA_NODE_TLV_STATUS && iotdata_node_status_entry_size(key) != 0) {
             node_json_table_row(node_json_table_array(obj, key), key, val, vlen);
-        } else if (type == IOTDATA_NODE_TLV_CONTROL && vlen >= 1) {
-            /* THE CONTROL INVENTORY GROUPS BY SUBJECT, which is what keying by subject made
-               possible -- one array of action numbers per subject, `{"node":[0,1],"mesh":[...]}`.
+        } else if (type == IOTDATA_NODE_TLV_REQUEST && vlen >= 1) {
+            /* A SUBSYSTEM'S VERBS GROUP BY SUBJECT -- one array of action numbers per subject,
+               `{"node":[0,1],"mesh":[...]}` -- which is what keying by subject made possible.
+               THIS ARM WAS CONTROL'S UNTIL 2026-12-06 and moved with the verbs themselves. REQUEST
+               now carries both kinds of entry and the two renderings fall out of the kvr alone: an
+               ASKABLE subject has no value and reaches the `vlen == 0` arm below as a named boolean,
+               a SUBSYSTEM has its action bytes and reaches this one as an array. No range test is
+               needed here, because the shape already matches the range.
                IT WAS A DUPLICATE-KEY RENDER UNTIL 2026-11-27 and that is worth recording: every
-               entry carried the single key "control", so this loop added a member of that name once
-               per verb and a reader of the published JSON saw only the last one. The REQUEST
-               inventory had the identical defect under the name "request"; it is now one named
-               boolean per subject, which the `vlen == 0` arm below already renders correctly.
+               entry carried one fixed key, so this loop added a member of that name once per verb
+               and a reader of the published JSON saw only the last one. REQUEST had the identical
+               defect under the name "request".
                A COMMAND rendered here reads the same way, action first and arguments after, which
-               is terse but true: `{"node":[0,30]}` is reboot in thirty seconds. */
+               is terse but true: `{"node":[0,30]}` is reboot in thirty seconds.
+               CONTROL IS DELIBERATELY NOT HERE. Its keys are the application's, so they have no
+               name and no action byte -- they fall through to the plain render below and publish as
+               `{"0x00":true}`. */
             cJSON *arr = cJSON_GetObjectItem(obj, name);
             if (!arr)
                 arr = cJSON_AddArrayToObject(obj, name);
@@ -958,19 +974,62 @@ static void node_settings_write(node_state_t *const st, const uint8_t *const kvb
         /* a written station takes effect NOW, so the reply goes out as who we have become rather
            than as who we were */
         (void)iotdata_node_station_adopt(st->inode, iotdata_node_settings_station(st->settings));
+        if (st->filters) /* AFTER the commit: what the gateway reads is what survived */
+            st->filters(st->filters_ctx, st->settings);
     }
     (void)node_report(st, IOTDATA_NODE_TLV_SETTINGS);
 }
 
 /* A QUESTION: its own function because it is its own TLV since the split (2026-11-27). */
+/* ONE SUBSYSTEM VERB: [action][args] under a subject at 0x40 or above. Its own function because
+   REQUEST carries it since 2026-12-06 -- what used to be inline in the CONTROL walk is this. */
+static void node_do_action(node_state_t *st, const uint8_t subject, const uint8_t *const val, const uint8_t vlen) {
+    const uint8_t action = val[0];
+    const uint8_t *const args = (vlen > 1) ? val + 1 : NULL;
+    const uint8_t arglen = (uint8_t)(vlen - 1);
+    if (subject == IOTDATA_NODE_SUBJECT_NODE && action == IOTDATA_NODE_ACTION_NODE_REBOOT) {
+        st->stat_commands++;
+        st->reboot_requested = true;
+        PRINTF_INFO("node: REBOOT requested (delay=%" PRIu16 "s) -- stopping; the service unit restarts us\n", iotdata_kvr_u16(args, arglen, 0));
+    } else {
+        const char *reason = NULL;
+        switch ((st->control) ? st->control(subject, action, args, arglen, &reason) : IOTDATA_NODE_CONTROL_RESULT_UNKNOWN) {
+        case IOTDATA_NODE_CONTROL_RESULT_DONE:
+            st->stat_commands++;
+            break;
+        case IOTDATA_NODE_CONTROL_RESULT_REFUSED:
+            st->stat_refused++;
+            st->refusal = (reason) ? reason : "refused, without saying why";
+            /* NOT "ignored (not implemented)". The gateway runs the same content module as
+               a relay, so "updates are switched off" used to be logged here as a verb this
+               build does not have -- which is the one thing it is not. */
+            PRINTF_INFO("node: verb %02X/%02X refused -- %s\n", subject, action, st->refusal);
+            break;
+        default:
+            st->stat_unknown++; /* skip it, do not fail the packet */
+            PRINTF_INFO("node: verb %02X/%02X ignored (not implemented)\n", subject, action);
+            break;
+        }
+    }
+}
+
 static void node_process_request(node_state_t *st, const uint8_t *kvbuf, const size_t kvlen) {
     size_t cur = 0;
     uint8_t key, vlen;
     const uint8_t *val;
     while (iotdata_kvr_next(kvbuf, kvlen, &cur, &key, &val, &vlen)) {
-        /* REQUEST: the KEY is the SUBJECT, the value is the selection entire (2026-11-27) */
+        /* REQUEST: the KEY is the SUBJECT (2026-11-27), and its RANGE says how to read the value
+           (2026-12-06) -- a selection below 0x40, [action][args] at 0x40 and above, because the
+           verbs travel here now. One walk, both kinds. */
         const uint8_t subject = key;
-        if (iotdata_node_tlv_is_reportable(subject)) {
+        if (iotdata_node_subject_has_action(subject)) {
+            if (vlen >= 1u)
+                node_do_action(st, subject, val, vlen);
+            else {
+                st->stat_unknown++; /* a subsystem names its verb in the value's first byte */
+                PRINTF_INFO("node: subsystem 0x%02X named no action\n", subject);
+            }
+        } else if (iotdata_node_tlv_is_reportable(subject)) {
             st->stat_requests++;
             /* VERBATIM: what the selection means is the subject's. */
             if (!node_report_select(st, subject, (vlen > 0u) ? val : NULL, vlen))
@@ -984,44 +1043,30 @@ static void node_process_request(node_state_t *st, const uint8_t *kvbuf, const s
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* CONTROL IS THE APPLICATION'S ENTIRELY (2026-12-06): its keys are the app's own, all 256 of them,
+   and this walk reads none of them. It used to BE the verb dispatch -- node_do_action above is that
+   code -- which is why the first half of the migration left CONTROL still being the verb channel.
+   This gateway implements no application commands, so every key is counted unknown: it is a manager
+   sending a command for an application that is not this one. */
 static void node_process_control(node_state_t *st, const uint8_t *kvbuf, const size_t kvlen) {
     size_t cur = 0;
     uint8_t key, vlen;
     const uint8_t *val;
     while (iotdata_kvr_next(kvbuf, kvlen, &cur, &key, &val, &vlen)) {
-        /* CONTROL: the KEY is the SUBJECT, the value is [action][args...]. The action is the one
-           byte a command cannot do without, and the subject is asked whether it bears verbs at all
-           before that byte is read as one -- see THE SUBJECT IS THE KEY in iotdata_node.h. */
-        if (vlen >= 1 && iotdata_node_subject_has_action(key)) {
-            const uint8_t subject = key, action = val[0];
-            const uint8_t *const args = (vlen > 1) ? val + 1 : NULL;
-            const uint8_t arglen = (uint8_t)(vlen - 1);
-            if (subject == IOTDATA_NODE_SUBJECT_NODE && action == IOTDATA_NODE_ACTION_NODE_REBOOT) {
-                st->stat_commands++;
-                st->reboot_requested = true;
-                PRINTF_INFO("node: REBOOT requested (delay=%" PRIu16 "s) -- stopping; the service unit restarts us\n", iotdata_kvr_u16(args, arglen, 0));
-            } else {
-                const char *reason = NULL;
-                switch ((st->control) ? st->control(subject, action, args, arglen, &reason) : IOTDATA_NODE_CONTROL_RESULT_UNKNOWN) {
-                case IOTDATA_NODE_CONTROL_RESULT_DONE:
-                    st->stat_commands++;
-                    break;
-                case IOTDATA_NODE_CONTROL_RESULT_REFUSED:
-                    st->stat_refused++;
-                    st->refusal = (reason) ? reason : "refused, without saying why";
-                    /* NOT "ignored (not implemented)". The gateway runs the same content module as
-                       a relay, so "updates are switched off" used to be logged here as a verb this
-                       build does not have -- which is the one thing it is not. */
-                    PRINTF_INFO("node: control %02X/%02X refused -- %s\n", subject, action, st->refusal);
-                    break;
-                default:
-                    st->stat_unknown++; /* skip it, do not fail the packet */
-                    PRINTF_INFO("node: control %02X/%02X ignored (not implemented)\n", subject, action);
-                    break;
-                }
-            }
-        } else {
-            st->stat_unknown++; /* no action byte, or a subject that bears no verbs */
+        const char *reason = NULL;
+        switch ((st->control_app) ? st->control_app(key, val, vlen, 0u, &reason) : IOTDATA_NODE_CONTROL_RESULT_UNKNOWN) {
+        case IOTDATA_NODE_CONTROL_RESULT_DONE:
+            st->stat_commands++;
+            break;
+        case IOTDATA_NODE_CONTROL_RESULT_REFUSED:
+            st->stat_refused++;
+            st->refusal = (reason) ? reason : "refused, without saying why";
+            PRINTF_INFO("node: application control key 0x%02X refused -- %s\n", key, st->refusal);
+            break;
+        default:
+            st->stat_unknown++;
+            PRINTF_INFO("node: application control key 0x%02X ignored (this gateway implements none)\n", key);
+            break;
         }
     }
 }
@@ -1275,10 +1320,15 @@ __attribute__((unused)) static void node_content_attach(node_state_t *const st, 
     st->content_status = content_status;
 }
 
-static void node_settings_attach(node_state_t *st, iotdata_node_settings_t *settings, iotdata_node_state_t *state) {
+static void node_settings_attach(node_state_t *st, iotdata_node_settings_t *settings, iotdata_node_state_t *state, void (*filters)(void *, const iotdata_node_settings_t *), void *filters_ctx) {
     assert(st);
     st->settings = settings;
     st->state = state;
+    /* AND WHOSE FILTER TABLE, for the schedule's reason exactly: the policy is in the settings and
+       the live table is the gateway's, a layer above this one, so it is told rather than reached
+       for. A setting with nothing to apply it to would read back correctly and do nothing. */
+    st->filters = filters;
+    st->filters_ctx = filters_ctx;
     /* WHOSE RULES AND WHOSE EMITTER. The gateway never calls iotdata_node_attach(), so the
        scheduler cannot reach either through the node's params: it is told, here, once. */
     iotdata_node_schedule_attach(st->inode, settings, node_schedule_report, st);

@@ -24,6 +24,13 @@ if (at < 0) {
 }
 let i = src.indexOf('{', at), depth = 0, start = -1, name = null;
 const entries = [];
+/* EITHER QUOTE STYLE, and that is not pedantry: this pattern only matched a SINGLE-quoted summary,
+   so writing one with double quotes -- which is what you reach for when the text contains an
+   apostrophe -- dropped that command out of the check silently. The count went from 10 to 9 and
+   nothing failed. A check whose coverage can shrink without saying so is the same class of problem
+   as the `takes` mismatch this file exists to catch. */
+const IS_REQUEST = /summary:\s*['"]request\b/;
+
 for (; i < src.length; i++) {
     const c = src[i];
     if (c === '{') {
@@ -49,7 +56,7 @@ for (; i < src.length; i++) {
 
 const bad = [];
 for (const [cmd, body] of entries) {
-    if (!/summary:\s*'request\b/.test(body)) continue;
+    if (!IS_REQUEST.test(body)) continue;
     if (!/\btakes:\s*'/.test(body)) bad.push(cmd);
 }
 if (bad.length) {
@@ -57,4 +64,4 @@ if (bad.length) {
     for (const c of bad) console.error(`  ${c}`);
     process.exit(1);
 }
-console.log(`takes-present: ${entries.filter(([, b]) => /summary:\s*'request\b/.test(b)).length} request command(s), each declaring what it takes`);
+console.log(`takes-present: ${entries.filter(([, b]) => IS_REQUEST.test(b)).length} request command(s), each declaring what it takes`);

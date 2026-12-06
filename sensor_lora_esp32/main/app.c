@@ -37,7 +37,7 @@ typedef struct {
 } app_running_t;
 
 #define APP_CONFIG_ENTRIES(X) \
-    X(TRANSMIT_PERIOD_S, 0x001, U16, IOTDATA_NODE_CONFIG_SENSOR_TRANSMIT_PERIOD_MIN_S, IOTDATA_NODE_CONFIG_SENSOR_TRANSMIT_PERIOD_MAX_S, IOTDATA_NODE_CONFIG_SENSOR_TRANSMIT_PERIOD_S, 0, NULL, NULL, "how often a reading goes out")
+    X(TRANSMIT_PERIOD_S, 0x080, U16, IOTDATA_NODE_CONFIG_SENSOR_TRANSMIT_PERIOD_MIN_S, IOTDATA_NODE_CONFIG_SENSOR_TRANSMIT_PERIOD_MAX_S, IOTDATA_NODE_CONFIG_SENSOR_TRANSMIT_PERIOD_S, 0, NULL, NULL, "how often a reading goes out")
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------

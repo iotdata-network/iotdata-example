@@ -3,15 +3,21 @@
 // ------------------------------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------------------------------
 //
-// iotdata_gateway_control.js - drive iotdata node CONTROL commands over MQTT.
+// iotdata_gateway_control.js - drive iotdata node commands and questions over MQTT.
 //
 // Publishes a JSON management request to <prefix>/manage/req; the gateway
-// (iotdata_gateway_ctrl.h) turns it into a node CONTROL payload, executed locally when it
+// (iotdata_gateway_ctrl.h) turns it into a node payload, executed locally when it
 // is addressed to the gateway itself and aired as a DOWN frame to the target otherwise.
 //
+// EVERY WORD HERE TRAVELS AS A REQUEST TLV (2026-12-06), question and verb alike: the platform owns
+// that one type and what tells a question from a verb is the SUBJECT'S OWN RANGE -- below 0x40 the
+// value is a selection, at 0x40 and above it is [action][args]. The CONTROL TLV is the
+// APPLICATION's, 256 keys of it, and nothing in this file allocates one; a device's own commands
+// (the relay's `measure`, say) are its own vocabulary and not this table's.
+//
 // There is ONE command namespace: every command here, mesh management included, is a
-// CONTROL key from iotdata_node.h. (Mesh management used to be a parallel MANAGE
-// vocabulary of its own; it is not any more.) Add a command by adding a CONTROL key
+// subject-and-action from iotdata_node.h. (Mesh management used to be a parallel MANAGE
+// vocabulary of its own; it is not any more.) Add a command by adding a key
 // there and a line for it in the gateway's ctrl_on_message.
 //
 // Everything a station says comes back as JSON under <prefix>/manage/from/<station> -- an answer
@@ -172,7 +178,6 @@ function parseStation(s) {
  *
  * `takes` says what a command consumes from the remaining arguments:
  *   'station'  a station id, required   (which node the command is ABOUT; --target says who to ask)
- *   'scope'    an optional scope word, in that command's own vocabulary
  *   'content'  a content id, required, read as HEX -- §4's ids are (station << 12) | counter and
  *              are only legible that way, which is why this one is not parsed like a station
  *   'keys'     any number of the subject's own KEY names, or none for all of them. The words are
@@ -204,15 +209,18 @@ const COMMANDS = {
     // a half of one inventory, and the halves are two TLVs now -- so `requ` is what you may ASK
     // and `ctrl` what you may TELL.
     // AND BOTH TAKE A SUBJECT LIST (same day, second change): their kvr key is the SUBJECT, so a
-    // selection narrows the inventory to the subjects named. `ctrl request` therefore parses once
-    // more and means "what verbs do you have for the REQUEST subject" -- whose answer is none.
+    // selection narrows the inventory to the subjects named.
+    // WHAT EACH ANSWERS CHANGED ON 2026-12-06, when the verbs moved into REQUEST: `requ` now
+    // reports the askable subjects AND this node's verbs -- empty value for a question, a valued
+    // one for a verb -- while `ctrl` reports what the node's APPLICATION implements, as bare keys.
+    // For most nodes `ctrl` comes back EMPTY, which is the answer: they implement none.
     'requ': {
         summary: 'request REQUEST — what this node may be ASKED for',
         takes: 'keys',
         keys: 'any subject name (version | status | config | settings | content | ...), any number   (default: all askable)',
     },
     'ctrl': {
-        summary: 'request CONTROL — what this node may be TOLD to do',
+        summary: 'request CONTROL — the node APPLICATION\'s own commands (empty for most nodes)',
         takes: 'keys',
         keys: 'any verb-bearing subject (node | mesh | status | diagnostics | content), any number   (default: all)',
     },
@@ -241,11 +249,15 @@ const COMMANDS = {
         summary: 'write the station id, or a subject\'s whole reporting rule list',
         takes: 'settings',
         settings:
-            'station=<id> | <subject>=<rules> ...   e.g. station=0xF1B status=on-period:360m,on-change:1m/0x0001\n' +
+            'station=<id> | filter=<rows> | <subject>=<rules> ...   e.g. station=0xF1B status=on-period:360m,on-change:1m/0x0001\n' +
             '                        a rule is <trigger>[:<n>m][/<scope>[/<specific>]], comma-separated; `never` is a value\n' +
             '                        triggers: at-startup, on-period, on-change, on-event\n' +
             '                        subjects: receive, version, variant, request, control, status, config, diagnostics, content, settings\n' +
-            '                        A LIST IS AN ASSIGNMENT, NOT A PATCH: a list that omits a rule removes it.',
+            '                        A LIST IS AN ASSIGNMENT, NOT A PATCH: a list that omits a rule removes it.\n' +
+            '                        filter=<index>:<station>:<block|allow|none>[,...]  -- who this node accepts frames from\n' +
+            '                        EACH ROW IS ADDRESSED BY ITS INDEX, so one row changes without restating the rest;\n' +
+            '                        `none` clears the row named, and `filter=` with no value clears all of them.\n' +
+            '                        index is 0..127: 128 and up is the device\'s OWN half and is not writable from here.',
     },
     /* NOTHING, AND THAT IS A DECISION RATHER THAN AN OMISSION -- iotdata_node.h says so in as many
        words: DIAGNOSTICS's two keys are TYPE and DATA, and TYPE is the HEADER that says what the
@@ -287,8 +299,10 @@ const COMMANDS = {
     // since a table IS a STATUS scope. Only what a scope cannot say -- print it on your own
     // console, change it -- is a command.
     'node-stations-dump': { summary: "print the stations table on the node's console" },
-    'node-filters-update': { summary: 'update one filter in the table', takes: 'station+action', actions: 'block | allow | none' },
-    'node-filters-clear': { summary: 'remove all filters', takes: 'scope', scopes: 'all | manual | auto   (default: all)' },
+    // `node-filters-update` and `node-filters-clear` WERE HERE and retired 2026-12-06: the filter
+    // policy is a SETTING, so it is written with `sett-set filter=...` and it PERSISTS, which the
+    // verbs never did. The dump stays -- it prints the live table, learned rows included, which no
+    // setting carries.
     'node-filters-dump': { summary: "print the filters table on the node's console" },
     'node-rollback': { summary: 'boot the PREVIOUS firmware image and keep it -- refused if there is not one' },
 
@@ -332,6 +346,23 @@ const COMMANDS = {
     'survey-cancel': { summary: 'retire a survey directive (or every one)', takes: 'id', ids: '<id in hex> | all   (default: all)' },
 
     // --- power user ---------------------------------------------------------------------------
+    /* AN APPLICATION CONTROL COMMAND, which had no word at all until 2026-12-06. CONTROL is the
+       application's type and this table is the PLATFORM's vocabulary, so by definition no word here
+       can name an application key -- the same hole `conf-set` fills for CONFIG, and for the same
+       reason: a write needs no vocabulary, only a key and some bytes. `raw` is not a substitute; it
+       resolves its `cmd` against this table too.
+       THE VALUE IS HEX because the gateway cannot know what any key takes. The operator holds the
+       device's documentation; this carries bytes. */
+    'ctrl-send': {
+        summary: "request CONTROL send — a node APPLICATION's own command, by key",
+        takes: 'control',
+        control:
+            '<key>=<hex> ...   e.g. 0x00=03 (key 0, one argument byte) or 0=  (key 0, no argument)\n' +
+            '                        a key is 0..255 and is the APPLICATION\'s, not the platform\'s: what it means\n' +
+            '                        comes from the device, which is why the value is bytes and not a typed grammar.\n' +
+            '                        the relay\'s one command is 0x00 measure, whose argument is a sensor mask\n' +
+            '                        (0x01 environment, 0x02 solar, absent or 0 = every sensor fitted).',
+    },
     'raw': { summary: 'send a raw JSON request, e.g. raw \'{"cmd":"stat"}\'' },
 };
 
@@ -561,8 +592,25 @@ function buildRequest(name, args) {
            WORDS IS THE UNQUALIFIED REQUEST and sends no `keys` member at all, so `vers` is byte
            for byte the request it was before keys existed. */
         if (args.length > 0) req.keys = args.join(',');
-    } else if (spec.takes === 'scope' && args[0] !== undefined) req.scope = args[0];
-    else if (spec.takes === 'config') req.set = parseConfigAssignments(args);
+        /* THE `scope` KIND HAD ONE USER, node-filters-clear, and went with it when the filter policy
+           became a setting (2026-12-06). The branch is removed rather than left standing, because an
+           unreachable arm is what check-takes exists to find -- see the `station` advisory it still
+           prints, which predates this.
+           AND THE KIND IS NAMED HERE WITHOUT ITS DECLARATION SPELLING, deliberately: check-takes
+           greps the SOURCE TEXT, so a comment quoting that spelling is indistinguishable from a
+           command declaring it, and this comment failed the check once for exactly that. */
+    } else if (spec.takes === 'config') req.set = parseConfigAssignments(args);
+    else if (spec.takes === 'control') {
+        /* <key>=<hex>, and the hex is passed through verbatim: the gateway parses it, because the
+           gateway is what must refuse a bad one with a reason an operator reads. */
+        if (args.length === 0) throw new Error('ctrl-send: needs at least one <key>=<hex>, e.g. 0x00=03');
+        req.set = {};
+        for (const a of args) {
+            const eq = a.indexOf('=');
+            if (eq <= 0) throw new Error(`ctrl-send: '${a}' is not <key>=<hex>, e.g. 0x00=03`);
+            req.set[a.slice(0, eq)] = a.slice(eq + 1);
+        }
+    }
     else if (spec.takes === 'stations') {
         /* A survey is not addressed to anybody: the gateway airs it and whoever hears it decides.
            Sending a target would suggest otherwise, so it is left off. */
