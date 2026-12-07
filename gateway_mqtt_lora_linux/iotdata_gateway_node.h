@@ -333,13 +333,18 @@ static int node_build_diagnostics(node_state_t *st, uint8_t *buf, const size_t s
     iotdata_kvr_add_u8(&kv, IOTDATA_NODE_DIAGNOSTICS_TYPE, IOTDATA_NODE_DIAG_BLACKBOX);
     size_t cursor = (partial) ? (size_t)partial->cursor : 0u;
     size_t prev = cursor;
+    /* AND THE BUDGET THAT BOUNDS THE WALK, beside the cursor because they rewind together (I.11):
+       a dump writes records of its own, so a walk bounded only by the end of the store chases a
+       write head it is itself moving. The hook maintains the number; this layer carries it. */
+    uint32_t budget = (partial) ? partial->bound : 0u, prev_budget = budget;
     uint8_t packed = 0;
     bool more = false;
-    while (iotdata_node_diagnostics_pull(&cursor, st->_buffer_blackbox_rec, sizeof(st->_buffer_blackbox_rec)) > 0) {
+    while (iotdata_node_diagnostics_pull(&cursor, &budget, st->_buffer_blackbox_rec, sizeof(st->_buffer_blackbox_rec)) > 0) {
         const size_t n = strlen(st->_buffer_blackbox_rec);
         if (n <= 255u) { /* a KV value length is one byte; larger is unreachable today, and skipped */
             if (kv.len + 2u + n > size) {
                 cursor = prev; /* does not fit THIS packet: put it back for the next one */
+                budget = prev_budget;
                 more = true;
                 break;
             }
@@ -347,9 +352,11 @@ static int node_build_diagnostics(node_state_t *st, uint8_t *buf, const size_t s
             packed++;
         }
         prev = cursor;
+        prev_budget = budget;
     }
     if (partial) {
         partial->cursor = more ? (uint32_t)cursor : 0u;
+        partial->bound = more ? budget : 0u;
         partial->chunk = packed;
         partial->more = more;
         partial->total = (uint8_t)(partial->index + packed + (more ? 1u : 0u));

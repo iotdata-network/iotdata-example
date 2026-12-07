@@ -244,9 +244,13 @@ static void ctrl_diag_clear(void) {
 
 static void ctrl_diag_dump(void) {
     ctrl_state_t *const st = g_ctrl;
+    /* BOUNDED BY WHAT WAS THERE WHEN IT WAS ASKED (I.11), and this path wanted it for a second
+       reason: it walks the WHOLE store in one synchronous loop, and the gateway's backend is a
+       FILE that grows for the life of the service. The budget is also its ceiling. */
     size_t cur = 0;
+    uint32_t budget = 0;
     int n = 0;
-    while (iotdata_node_diagnostics_pull(&cur, st->_buffer_blackbox_rec, sizeof(st->_buffer_blackbox_rec)) > 0)
+    while (iotdata_node_diagnostics_pull(&cur, &budget, st->_buffer_blackbox_rec, sizeof(st->_buffer_blackbox_rec)) > 0)
         ctrl_respond_diag_record(st, "diag-dump", n++, st->_buffer_blackbox_rec);
     ctrl_respond_diag(st, "diag-dump", snprintf_inline(st->_buffer_resp, sizeof(st->_buffer_resp), "dumped %d records", n));
 }
