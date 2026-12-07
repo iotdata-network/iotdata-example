@@ -991,6 +991,32 @@ static void node_do_action(node_state_t *st, const uint8_t subject, const uint8_
         st->stat_commands++;
         st->reboot_requested = true;
         PRINTF_INFO("node: REBOOT requested (delay=%" PRIu16 "s) -- stopping; the service unit restarts us\n", iotdata_kvr_u16(args, arglen, 0));
+    } else if (subject == IOTDATA_NODE_SUBJECT_NODE && action == IOTDATA_NODE_ACTION_NODE_RESET) {
+        /* NODE/RESET (2026-12-07, I.19). The policy is iotdata_node_reset_check/_apply and is NOT
+           repeated here -- see the note at the relay's copy of this arm, and I.10. A gateway is a
+           station like any other and advertises this verb in the one shared `node_actions[]`, so a
+           gateway that did not service it was the same lie on a third layer. */
+        const char *reason = NULL;
+        uint8_t scope = 0;
+        const uint16_t mine = iotdata_node_station(st->inode);
+        if (iotdata_node_reset_check(mine, args, arglen, &scope, &reason) == IOTDATA_NODE_CONTROL_RESULT_DONE) {
+            /* FILTERS IS PASSED AS NULL AND CALLED BELOW, because this layer's hook carries a `ctx`
+               (gateway_state_t is above it) and so does not fit the platform's one-argument shape.
+               The ORDER the policy promises still holds -- settings, then the filter table, then
+               the app -- and it holds for free here because a gateway has NO CONFIG TABLE to reset:
+               its configuration is its own file, which is why `config_build`/`config_apply` answer
+               a CONFIG request emptily and why there is no config half to sequence against. */
+            iotdata_node_reset_apply(st->settings, st->state, mine, scope, NULL, NULL, NULL);
+            if (st->filters && st->settings)
+                st->filters(st->filters_ctx, st->settings);
+            st->stat_commands++;
+            st->reboot_requested = true; /* the service unit restarts us, which is this node's reboot */
+            PRINTF_INFO("node: RESET (%s) done -- the settings block is back to defaults, restarting\n", (scope == (uint8_t)IOTDATA_NODE_RESET_FACTORY) ? "factory" : "defaults");
+        } else {
+            st->stat_refused++;
+            st->refusal = reason ? reason : "refused, without saying why";
+            PRINTF_INFO("node: RESET refused -- %s\n", st->refusal);
+        }
     } else {
         const char *reason = NULL;
         switch ((st->control) ? st->control(subject, action, args, arglen, &reason) : IOTDATA_NODE_CONTROL_RESULT_UNKNOWN) {

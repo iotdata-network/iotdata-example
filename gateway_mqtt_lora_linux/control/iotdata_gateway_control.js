@@ -305,6 +305,12 @@ const COMMANDS = {
     // setting carries.
     'node-filters-dump': { summary: "print the filters table on the node's console" },
     'node-rollback': { summary: 'boot the PREVIOUS firmware image and keep it -- refused if there is not one' },
+    // THE STATION TYPED IS THE TARGET'S OWN, and saying it twice is the guard rather than a
+    // redundancy: a node refuses a reset whose token is not its own id, so one BROADCAST frame
+    // cannot clear a site. Two verbs rather than one with a scope word, so the irreversible one has
+    // to be named in full and cannot be reached by a typo in the other.
+    'node-reset-defaults': { summary: 'put the settings block and the config table back to their defaults, then reboot -- the station id survives', takes: 'station', station: "the TARGET's own id, as an identity token: a node refuses unless it matches, so a broadcast reset does nothing" },
+    'node-reset-factory': { summary: 'as node-reset-defaults, and the node also clears what it owns -- its content store and its recorder -- then reboots; the station id still survives', takes: 'station', station: "the TARGET's own id, as an identity token: a node refuses unless it matches, so a broadcast reset does nothing" },
 
     // --- mesh management ----------------------------------------------------------------------
     'mesh-peers-update': { summary: 'update one peer in the table', takes: 'station+action', actions: 'remove | none' },
