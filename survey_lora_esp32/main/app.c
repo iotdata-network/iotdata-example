@@ -345,6 +345,11 @@ static void _app_node_status(__attribute__((unused)) const uint16_t station, iot
     out->heap_min_bytes = (uint32_t)esp_get_minimum_free_heap_size();
     out->has_restarts = true;
     out->restarts = (uint16_t)s->restarts;
+    /* AND WHAT IT DECLINED (I.26), from the node layer's counter rather than a second count here. */
+    iotdata_node_counters_t c;
+    iotdata_node_counters(&app_state.operating->node, &c);
+    out->has_refused = true;
+    out->refused = c.refused;
 }
 
 static bool _app_node_transmit(const uint8_t *const packet, const size_t len) {

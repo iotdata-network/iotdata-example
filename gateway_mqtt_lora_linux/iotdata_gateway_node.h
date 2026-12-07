@@ -253,6 +253,16 @@ static int node_build_status(const node_state_t *st, uint8_t *buf, const size_t 
             .filters = table_count ? st->table_count(IOTDATA_NODE_STATUS_FILTERS_ENTRY) : 0,
             .mesh.peers = table_count ? st->table_count(IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY) : 0,
         };
+        /* WHAT THIS NODE DECLINED (I.26), from the node layer's own counter. `st->inode` is a
+           pointer that may not be set yet and the accessor ASSERTS its node, so it is guarded here
+           exactly as iotdata_node_window_delay_s() is above. Sent even at zero: a denominator that
+           vanishes when nothing has happened is not a denominator. */
+        if (st->inode != NULL) {
+            iotdata_node_counters_t cnt;
+            iotdata_node_counters(st->inode, &cnt);
+            s.has_refused = true;
+            s.refused = cnt.refused;
+        }
         if (st->status_mesh)
             st->status_mesh(&s.mesh);
         /* THE CONTENT VOLUME, from the content module, exactly as the mesh group comes from the

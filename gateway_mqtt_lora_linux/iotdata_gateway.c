@@ -217,6 +217,7 @@ static bool gateway_config_changed(const iotdata_node_config_row_t *row, const i
 /* AFTER the table above: the `conf` verb reads the EXPANDED config table, which is why this
    include is here and not with the other console headers. See the file itself. */
 #include "iotdata_node_console_config.h"
+#include "iotdata_node_console_runtime.h" /* the node layer's own counters on `node stat` -- I.28 */
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // CONSOLE
@@ -225,6 +226,7 @@ static bool gateway_config_changed(const iotdata_node_config_row_t *row, const i
 static const iotdata_node_console_t s_gateway_cons[] = {
     IOTDATA_NODE_CONFIG_CONSOLE_COMMAND,
     IOTDATA_NODE_SETTINGS_CONSOLE_COMMAND,
+    IOTDATA_NODE_RUNTIME_CONSOLE_COMMAND,
 };
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -548,6 +550,7 @@ int main(int argc, char *argv[]) {
     gateway_state_begin(&state->store_state, &(const store_conf_t){ .directory = iotdata_node_config_string(STATE) });
     iotdata_node_init(&state->inode, iotdata_node_settings_station(&gateway_settings), &state->store_state.node, STATE_NODE_TAG);
     iotdata_node_settings_console_attach(&gateway_settings, &state->store_state.node);
+    iotdata_node_console_runtime_attach(&state->inode); /* AFTER iotdata_node_init: it is this node's own account */
     PRINTF_INFO("node: station=%03" PRIX16 "\n", iotdata_node_station(&state->inode));
 
     // DEVICE (LORA)

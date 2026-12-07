@@ -174,6 +174,7 @@ static bool on_lora_changed(const iotdata_node_config_row_t *row, const iotdata_
 /* AFTER the table above: the `conf` verb reads the EXPANDED config table, which is why this
    include is here and not with the other console headers. See the file itself. */
 #include "iotdata_node_console_config.h"
+#include "iotdata_node_console_runtime.h" /* the node layer's own counters on `node stat` -- I.28 */
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // CONSOLE
@@ -182,6 +183,7 @@ static bool on_lora_changed(const iotdata_node_config_row_t *row, const iotdata_
 static const iotdata_node_console_t s_app_cons[] = {
     IOTDATA_NODE_CONFIG_CONSOLE_COMMAND,
     IOTDATA_NODE_SETTINGS_CONSOLE_COMMAND,
+    IOTDATA_NODE_RUNTIME_CONSOLE_COMMAND,
 };
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -294,6 +296,13 @@ static void sim_node_status(const uint16_t station, iotdata_node_status_t *const
     out->heap_min_bytes = (uint32_t)esp_get_minimum_free_heap_size();
     for (int i = 0; i < SIM_SENSORS; i++)
         if (iotdata_node_station(&s_nodes[i]) == station) {
+            /* THIS STATION'S OWN REFUSALS (I.26), and the loop is why it is read here rather than
+               once above: eight nodes share this callback and each answers for itself. A count
+               taken from node 0 would be the fleet lying in unison. */
+            iotdata_node_counters_t cnt;
+            iotdata_node_counters(&s_nodes[i], &cnt);
+            out->has_refused = true;
+            out->refused = cnt.refused;
             const iotsim_sensor_t *const s = iotsim_sensor(&g_sim, i);
             if (s != NULL) {
                 out->has_supply = true;
@@ -527,6 +536,7 @@ bool app_init(void) {
        arbitrary-but-stable choice, and the other seven are reachable the way a real one would be --
        over the air, which is what this board exists to exercise. */
     iotdata_node_settings_console_attach(&s_settings[0], &s_state);
+    iotdata_node_console_runtime_attach(&s_nodes[0]); /* sensor 0, for the reason above */
     iotdata_node_console_init(s_app_cons, sizeof s_app_cons / sizeof s_app_cons[0]);
     ESP_LOGI(__tag_app, "console: ready, %u config entries (try `help`, or `conf`)", (unsigned)IOTDATA_NODE_CFG_COUNT);
 
