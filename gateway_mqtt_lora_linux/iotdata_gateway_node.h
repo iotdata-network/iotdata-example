@@ -6,6 +6,12 @@
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
 typedef bool (*node_tx_handler_t)(const uint8_t *packet, const int length);
+/* HOW MANY BYTES WILL ACTUALLY GO OUT (I.21, 2026-12-07), beside `tx` because it is a property of
+   the thing about to send. An ACCESSOR and not a number, for the reason a settings row was rejected:
+   a payload may be smaller for dynamic reasons, so a stored copy would be a stale copy of a runtime
+   fact. Absent means "the buffer is the only limit", which is what this layer assumed before it
+   could ask. See the same typedef in the relay's layer, which carries the full argument. */
+typedef size_t (*node_room_handler_t)(void);
 
 /* A CONTROL key this layer does not know, offered to the application. Mesh management (peers,
    filters, the station table) belongs to the app, not the node protocol -- and a gateway takes
@@ -53,6 +59,12 @@ typedef struct {
 
     /* how we answer */
     node_tx_handler_t tx; /* radio */
+    /* Optional: what that radio will take, see node_room_handler_t. The comment is ABOVE the line
+       rather than trailing it because clang-format aligns trailing comments across a run of
+       declarations: a trailing one here is long enough to move that column and so to reformat the
+       neighbours, which puts unrelated lines in the diff. Measured, not assumed -- trailing cost
+       three reformatted lines in this block. */
+    node_room_handler_t room;
     node_control_handler_t control;
     node_content_handler_t content; /* NULL on a build with no offers table: the TLV is then counted unknown */
     node_inventory_fn inventory;    /* and the other direction: what we HAVE, when asked */
@@ -910,7 +922,11 @@ static void node_publish_from(node_state_t *st, const uint16_t station, const ui
 static bool node_report_paged(node_state_t *st, const uint8_t type, const uint8_t *sel, const uint8_t sellen, iotdata_node_partial_t *partial) {
     iotdata_node_partial_begin(partial, iotdata_node_sequence(st->inode));
     /* The room a TLV value has (X2) and the one dispatch (X1). A page this layer publishes is not
-       encoded here, but it is still a report, so it is built to the size a report may be. */
+       encoded here, but it is still a report, so it is built to the size a report may be.
+       AND THE PROTOCOL'S MAXIMUM IS CORRECT HERE, which is worth saying because it looks exactly
+       like I.21's bug and is not it: this path ends in node_publish_from(), i.e. MQTT, and never
+       reaches a radio -- so what bounds it is what a REPORT may be, which is a protocol property.
+       The gateway's air path is node_send_down(), and that one is sized from the radio. */
     const size_t room = iotdata_node_value_room(IOTDATA_MAX_PACKET_SIZE, partial != NULL);
     const int kvlen = iotdata_node_build(st->inode, type, st->_buffer_kv, room < sizeof(st->_buffer_kv) ? room : sizeof(st->_buffer_kv), sel, sellen, partial);
     if (kvlen < 0) { /* not 0: an empty payload is a legitimate report */
@@ -1125,7 +1141,18 @@ static bool node_send_down(node_state_t *st, const uint8_t *kvbuf, const size_t 
            note) and both times only decoding the assembled frame back out caught it. */
         uint8_t discrim[IOTDATA_NODE_DOWN_DISCRIMINATOR_LEN];
         const size_t discrim_len = again ? iotdata_node_down_discriminator(discrim, sizeof(discrim), hw_time_ms()) : 0u;
-        ok = iotdata_encode_begin(&st->_iotdata_enc, buf, buffer_room(st->pool, h), 0, target, IOTDATA_SEQUENCE_DOWN) == IOTDATA_OK && iotdata_encode_tlv(&st->_iotdata_enc, tlv, kvbuf, (uint8_t)kvlen) == IOTDATA_OK &&
+        /* THE RADIO'S LIMIT AND NOT THE BUFFER'S (I.21). THIS is the gateway's air path -- the one
+           that ends in `st->tx` below -- and it was sized from the pool's buffer, which is
+           BUFFER_LENGTH_FRAME = IOTDATA_MAX_PACKET_SIZE and larger than the E22 will accept. A
+           command that filled it would be assembled, counted, offered to the hold table, and then
+           refused by the driver, so it would appear to have gone and would not have. Low risk
+           rather than no risk: every command this builds today is small.
+           (I.21's own table named `node_report_paged` as the gateway's broken site. It is not: that
+           one PUBLISHES to MQTT and never reaches a radio, so the protocol maximum is the right
+           bound there. Corrected in the entry.) */
+        const size_t buf_room = (size_t)buffer_room(st->pool, h);
+        const size_t air_room = (st->room != NULL) ? st->room() : buf_room;
+        ok = iotdata_encode_begin(&st->_iotdata_enc, buf, (air_room < buf_room) ? air_room : buf_room, 0, target, IOTDATA_SEQUENCE_DOWN) == IOTDATA_OK && iotdata_encode_tlv(&st->_iotdata_enc, tlv, kvbuf, (uint8_t)kvlen) == IOTDATA_OK &&
              (discrim_len == 0u || iotdata_encode_tlv(&st->_iotdata_enc, IOTDATA_NODE_TLV_DISCRIMINATOR, discrim, (uint8_t)discrim_len) == IOTDATA_OK) && iotdata_encode_end(&st->_iotdata_enc, &len) == IOTDATA_OK;
         if (ok) {
             /* WHAT WAS PUT IN THE BUFFER, RECORDED ON IT -- the convention every other filler in
@@ -1370,6 +1397,13 @@ static void node_settings_attach(node_state_t *st, iotdata_node_settings_t *sett
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
+
+/* What the radio will take. Optional and separate from node_begin() because it is the APPLICATION's
+   answer -- only it holds the driver's configuration -- and because the gateway's own test harness
+   drives this layer with no radio at all (I.21). */
+static void node_room_attach(node_state_t *st, node_room_handler_t room) {
+    st->room = room;
+}
 
 static bool node_begin(node_state_t *st, iotdata_node_t *const inode, const iotdata_node_version_caps_t *caps, buffer_pool_t *pool, node_tx_handler_t tx, node_control_handler_t control, node_status_mesh_handler_t status_mesh,
                        node_table_count_handler_t table_count, node_table_row_handler_t table_row, const uint8_t *control_actions, const uint8_t control_actions_count, const char *topic_prefix) {

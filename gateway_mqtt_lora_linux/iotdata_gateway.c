@@ -404,6 +404,15 @@ typedef struct {
 
 static system_t system_state;
 
+/* WHAT THE RADIO WILL ACCEPT (I.21), from the driver's CONFIGURED size rather than
+   LORA_PACKET_SIZE_MAX: the part supports others, so a build-time maximum would be right only by
+   coincidence. It belongs beside lora_packet_write() above -- the pair is the seam, since whoever
+   supplies the transmit is the only party that knows what the transmit takes -- and sits here
+   instead only because `system_state` is declared at this point and not at that one. */
+static size_t lora_packet_room(void) {
+    return (size_t)system_state.lora_config.packet_size;
+}
+
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
 static bool gateway_config_changed(__attribute__((unused)) const iotdata_node_config_row_t *const row, __attribute__((unused)) const iotdata_node_config_value_t *const was,
@@ -568,6 +577,7 @@ int main(int argc, char *argv[]) {
     if (!node_begin(&state->node_state, &state->inode, &state->iotd_caps, &s_pool, lora_packet_write, ctrl_from_iotdata, exec_node_status_mesh, exec_node_table_count, exec_node_table_row, ctrl_from_iotdata_keys,
                     CTRL_FROM_IOTDATA_KEYS_COUNT, iotdata_node_config_string(MQTT_TOPIC_PREFIX)))
         goto end_mqtt;
+    node_room_attach(&state->node_state, lora_packet_room); /* what the radio takes, not the buffer (I.21) */
     node_settings_attach(&state->node_state, &gateway_settings, &state->store_state.node, ctrl_filters_from_settings, &state->process_state);
     /* AND APPLY IT ONCE NOW, because the state load is already done by this point: the attach only
        says who to tell NEXT time. This is the half the retired FILTERS_UPDATE verb could never do --
