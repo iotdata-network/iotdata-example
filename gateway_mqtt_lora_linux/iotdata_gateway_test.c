@@ -4291,7 +4291,7 @@ static bool test_down_broadcast_acted_on_but_not_our_own_echo(void) {
     memset(&ns.acted, 0, sizeof(ns.acted));
     const int before = packet_handler_calls;
     const uint8_t kv[] = { IOTDATA_NODE_SUBJECT_NODE, IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP };
-    ASSERT(node_send_down(&ns, kv, sizeof(kv), IOTDATA_STATION_BROADCAST, IOTDATA_NODE_TLV_CONTROL));
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), IOTDATA_STATION_BROADCAST, IOTDATA_NODE_TLV_CONTROL, false));
     const int mine_len = captured_lengths[before];
     ASSERT(mine_len > 0);
     const uint32_t rx_before = ns.stat_rx;
@@ -4314,6 +4314,107 @@ static bool test_down_broadcast_acted_on_but_not_our_own_echo(void) {
     const uint32_t rx2 = ns.stat_rx;
     ASSERT(!node_on_packet(&ns, theirs, (size_t)tn, 0x0F1B));
     ASSERT_EQ_INT(ns.stat_rx, rx2);
+
+    (void)iotdata_node_down_clear(&ns.down);
+    return true;
+}
+
+/*
+ * THE OPERATOR'S RETRY, which until now could not be expressed. A down frame is deduplicated by
+ * the hash of its whole content, so `boot` sent twice is one frame and the second is thrown -- for
+ * thirty seconds by a node we reach directly, for a DAY by a relay holding it. `--again` appends a
+ * DISCRIMINATOR so the bytes differ and the frame is a new down by construction (NOTES_ISSUES.md
+ * I.8, and iotdata_node_down.h on why it must never be automatic).
+ *
+ * THE ASSERTION IS ON THE BYTES THAT WENT ON THE AIR, not on a flag or a counter, and it has to be:
+ * the discriminator is staged with iotdata_encode_tlv, which RETAINS the caller's pointer and
+ * copies at iotdata_encode_end -- so a value declared in the wrong block ships dead stack and
+ * every other check in this file would still pass. Twice in this tree, and only decoding the
+ * assembled frame back out has ever caught it. So this decodes it back out.
+ */
+static bool test_down_again_mints_a_discriminated_frame(void) {
+    reset_test_helpers();
+    static node_state_t ns;
+    memset(&ns, 0, sizeof(ns));
+    iotdata_node_init(&t_inode, 0x0001, NULL, 0u);
+    ns.inode = &t_inode;
+    ns.pool = &t_pool;
+    ns.tx = test_packet_handler;
+    iotdata_node_down_init(&ns.down, &t_pool);
+    iotdata_node_down_set_scan_ms(&ns.down, 0);
+
+    const uint8_t kv[] = { IOTDATA_NODE_SUBJECT_NODE, IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP };
+
+    /* PLAIN: no discriminator anywhere in the frame. The negative comes first, so that the
+       positive below cannot pass on a frame that always carried one. */
+    int at = packet_handler_calls;
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), 0x0F1B, IOTDATA_NODE_TLV_CONTROL, false));
+    const int plain_len = captured_lengths[at];
+    ASSERT(plain_len > 0);
+    uint8_t plain[TEST_FRAME_MAX];
+    ASSERT((size_t)plain_len <= sizeof(plain));
+    memcpy(plain, captured_packets[at], (size_t)plain_len);
+    iotdata_decoder_t dec;
+    ASSERT(iotdata_decode(plain, (size_t)plain_len, &dec) == IOTDATA_OK);
+    bool found = false;
+    for (uint8_t i = 0; i < dec.tlv_count; i++)
+        if (dec.tlv[i].type == IOTDATA_NODE_TLV_DISCRIMINATOR)
+            found = true;
+    ASSERT(!found); /* an ordinary command carries none: it is not added by default, ever */
+
+    /* DISCRIMINATED: the same command, the same target, the same TLV. */
+    at = packet_handler_calls;
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), 0x0F1B, IOTDATA_NODE_TLV_CONTROL, true));
+    const int again_len = captured_lengths[at];
+    ASSERT(again_len > 0);
+    uint8_t again[TEST_FRAME_MAX];
+    ASSERT((size_t)again_len <= sizeof(again));
+    memcpy(again, captured_packets[at], (size_t)again_len);
+    ASSERT(iotdata_decode(again, (size_t)again_len, &dec) == IOTDATA_OK);
+    const uint8_t *dval = NULL;
+    uint8_t dlen = 0;
+    for (uint8_t i = 0; i < dec.tlv_count; i++)
+        if (dec.tlv[i].type == IOTDATA_NODE_TLV_DISCRIMINATOR) {
+            dval = dec.tlv[i].raw;
+            dlen = dec.tlv[i].length;
+        }
+    ASSERT(dval != NULL);
+    ASSERT_EQ_INT(dlen, (uint8_t)IOTDATA_NODE_DOWN_DISCRIMINATOR_LEN);
+
+    /* NOT DEAD STACK. Four zero bytes is what a value whose pointer outlived its block most often
+       decodes to, and it would also be a legal-looking discriminator -- so the one thing that
+       distinguishes "the encoder copied my value" from "the encoder copied a dead frame" is that
+       the bytes are not all zero. The minter cannot return 0 at a non-zero tick. */
+    bool all_zero = true;
+    for (uint8_t i = 0; i < dlen; i++)
+        if (dval[i] != 0u)
+            all_zero = false;
+    ASSERT(!all_zero);
+
+    /* AND THE COMMAND IS STILL THERE AND STILL INTACT: a discriminator is added BESIDE the payload,
+       never in place of it, and this is the check that a frame which gets through still asks for
+       what the operator asked for. */
+    found = false;
+    for (uint8_t i = 0; i < dec.tlv_count; i++)
+        if (dec.tlv[i].type == IOTDATA_NODE_TLV_CONTROL) {
+            ASSERT_EQ_INT(dec.tlv[i].length, (uint8_t)sizeof(kv));
+            ASSERT(memcmp(dec.tlv[i].raw, kv, sizeof(kv)) == 0);
+            found = true;
+        }
+    ASSERT(found);
+
+    /* THE POINT OF ALL OF IT: a different frame to every table that would have thrown it. */
+    ASSERT(iotdata_node_down_hash(plain, (size_t)plain_len) != iotdata_node_down_hash(again, (size_t)again_len));
+
+    /* AND TWO RETRIES DIFFER FROM EACH OTHER, not merely from the plain frame -- otherwise the
+       second retry of a stubborn command is a repeat of the first and the operator is back where
+       they started, one step further along. */
+    at = packet_handler_calls;
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), 0x0F1B, IOTDATA_NODE_TLV_CONTROL, true));
+    const int again2_len = captured_lengths[at];
+    ASSERT(again2_len == again_len); /* same shape */
+    ASSERT(memcmp(captured_packets[at], again, (size_t)again_len) != 0);
+    ASSERT(iotdata_node_down_hash(captured_packets[at], (size_t)again2_len) != iotdata_node_down_hash(again, (size_t)again_len));
 
     (void)iotdata_node_down_clear(&ns.down);
     return true;
@@ -4356,7 +4457,7 @@ static bool test_down_held_is_delivered_at_its_real_length(void) {
        under test is what the table kept. */
     const int before = packet_handler_calls;
     const uint8_t kv[] = { IOTDATA_NODE_SUBJECT_NODE, IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP };
-    ASSERT(node_send_down(&ns, kv, sizeof(kv), 0x057D, IOTDATA_NODE_TLV_CONTROL));
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), 0x057D, IOTDATA_NODE_TLV_CONTROL, false));
     const int sent_len = captured_lengths[before];
     ASSERT(sent_len > 0);
     ASSERT_EQ_INT(ns.down.stat_stored, 1u); /* held, because no window was open */
@@ -4394,7 +4495,7 @@ static bool test_down_held_broadcast_reaches_every_station(void) {
 
     const int before = packet_handler_calls;
     const uint8_t kv[] = { IOTDATA_NODE_SUBJECT_NODE, IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP };
-    ASSERT(node_send_down(&ns, kv, sizeof(kv), IOTDATA_STATION_BROADCAST, IOTDATA_NODE_TLV_CONTROL));
+    ASSERT(node_send_down(&ns, kv, sizeof(kv), IOTDATA_STATION_BROADCAST, IOTDATA_NODE_TLV_CONTROL, false));
     const int sent_len = captured_lengths[before];
     ASSERT(sent_len > 0);
 
@@ -4648,6 +4749,7 @@ int main(void) {
     RUN_TEST(control_report_is_published);
     RUN_TEST(down_echo_is_not_published);
     RUN_TEST(down_broadcast_acted_on_but_not_our_own_echo);
+    RUN_TEST(down_again_mints_a_discriminated_frame);
     RUN_TEST(down_held_is_delivered_at_its_real_length);
     RUN_TEST(down_held_broadcast_reaches_every_station);
     RUN_TEST(forwarded_report_reaches_node_handler);

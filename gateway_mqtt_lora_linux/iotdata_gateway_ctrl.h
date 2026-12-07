@@ -77,6 +77,29 @@ static uint8_t ctrl_tag_of_command(const iotdata_node_control_command_t *const c
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* THE QUEUE'S KEY IS THE CALLER'S OWN -- d_module_buffers.h keeps it a plain uint32_t and never
+   reads it -- and this caller spends 12 of those 32 bits on a station id. Bit 16 carries the other
+   thing the drain has to know: whether the operator asked for this frame to be minted DISTINCT.
+ *
+ * PACKED RATHER THAN PLUMBED because the queue is the only thing standing between the staging
+ * above and node_send_down(), and a parallel array indexed by slot would be a second structure to
+ * keep in step with the first -- the kind that goes wrong when a slot is reused. One key, one
+ * owner, two accessors, and the station keeps the low half untouched so a key still READS as a
+ * station in a debugger. */
+#define CTRL_KEY_AGAIN (1u << 16)
+
+static inline uint32_t ctrl_key_make(const uint16_t target, const bool again) {
+    return (uint32_t)target | (again ? CTRL_KEY_AGAIN : 0u);
+}
+static inline uint16_t ctrl_key_target(const uint32_t key) {
+    return (uint16_t)(key & 0xFFFFu);
+}
+static inline bool ctrl_key_again(const uint32_t key) {
+    return (key & CTRL_KEY_AGAIN) != 0u;
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------
+
 typedef struct {
     iotdata_node_t *inode;
     char topic_req[128];
@@ -531,6 +554,18 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
            targeting and queueing and none of its vocabulary. */
         const bool is_control_send = (strcmp(cmd, "ctrl-send") == 0);
         const bool is_trace = (strcmp(cmd, "trace") == 0);
+        /* "I KNOW THIS IS A REPEAT AND I MEAN IT." An operator re-sending a command that seemed not
+           to arrive is sending bytes every dedup table between here and the node has already seen,
+           and each will throw it -- for thirty seconds where we reach the node directly, for a DAY
+           where a relay is holding it. This flag appends a DISCRIMINATOR so the frame is a new down
+           by construction (iotdata_node_down.h, and NOTES_ISSUES.md I.8).
+         *
+         * IT APPLIES TO ANY COMMAND, which is why it is read here beside `cmd` rather than inside
+         * one builder: the question "did that land?" is the same question whatever was sent, and a
+         * flag that worked on ctrl-send but not on a vocabulary verb would be the worse kind of
+         * surprise. A survey is the exception by construction -- it is not a down frame at all. */
+        const cJSON *const ja = cJSON_GetObjectItem(root, "again");
+        const bool again = cJSON_IsTrue(ja);
         if (is_trace) {
             /* leg defaults to UP, which is the common question ("how does this node reach me") and
                the one that needs no answer frame: the record ends here and is published. DOWN ends
@@ -636,8 +671,8 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                 } else {
                     (void)buffer_write(st->pool, h, built, (uint16_t)n);
                     const uint8_t tag = is_settings_set ? (uint8_t)CTRL_TAG_SETTINGS : (is_control_send ? (uint8_t)CTRL_TAG_CONTROL : (uint8_t)CTRL_TAG_CONFIG);
-                    if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, tag, target))
-                        PRINTF_INFO("ctrl: %s target=%03" PRIX16 " -> %zu byte %s\n", cmd, target, n, is_settings_set ? "settings" : (is_control_send ? "control" : "config"));
+                    if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, tag, ctrl_key_make(target, again)))
+                        PRINTF_INFO("ctrl: %s target=%03" PRIX16 " -> %zu byte %s%s\n", cmd, target, n, is_settings_set ? "settings" : (is_control_send ? "control" : "config"), again ? ", again" : "");
                     else {
                         ctrl_respond_error(st, cmd, "busy: nothing staged");
                         st->stat_req_bad++;
@@ -695,7 +730,7 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
                         if (h == BUFFER_NONE)
                             break;
                         (void)buffer_write(st->pool, h, built, (uint16_t)n);
-                        if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, ctrl_tag_of_command(c), args.targets[i]))
+                        if (buffer_queue_add(&st->queue, h, now_ms, now_ms + CTRL_QUEUE_TTL_MS, ctrl_tag_of_command(c), ctrl_key_make(args.targets[i], again)))
                             staged++;
                         buffer_unref(st->pool, h);
                     }
@@ -917,11 +952,11 @@ void ctrl_tick(ctrl_state_t *const st, const uint32_t now_ms) {
     const uint16_t stale = buffer_queue_expire(&st->queue, now_ms);
     if (stale > 0)
         PRINTF_WARN("ctrl: %u staged command(s) expired unsent\n", (unsigned)stale);
-    uint32_t target = 0;
+    uint32_t key = 0;
     uint8_t tag = 0;
-    const buffer_handle_t h = buffer_queue_take(&st->queue, now_ms, &tag, &target);
+    const buffer_handle_t h = buffer_queue_take(&st->queue, now_ms, &tag, &key);
     if (h != BUFFER_NONE) {
-        node_on_mqtt(st->node, buffer_data(st->pool, h), buffer_len(st->pool, h), (uint16_t)target, ctrl_tag_tlv(tag));
+        node_on_mqtt(st->node, buffer_data(st->pool, h), buffer_len(st->pool, h), ctrl_key_target(key), ctrl_tag_tlv(tag), ctrl_key_again(key));
         buffer_unref(st->pool, h); /* the reference the queue handed over */
     }
 }

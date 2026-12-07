@@ -84,6 +84,17 @@
 #ifndef IOTDATA_NODE_CONFIG_SENSOR_ENABLED
 #define IOTDATA_NODE_CONFIG_SENSOR_ENABLED true
 #endif
+/* WHICH SENSOR GROUPS A SENSOR PUTS ON THE AIR -- the standing policy behind
+ * IOTDATA_NODE_SENSOR_MASK_* (iotdata_node_sensor_mask.h). 3 is both groups, which is every
+ * deployment until somebody decides otherwise.
+ *
+ * SPELLED AS A NUMBER HERE, not as IOTDATA_NODE_SENSOR_MASK_ALL, so this file keeps depending on
+ * nothing -- it is a sheet of knobs that a host override replaces wholesale. The app static-asserts
+ * the two agree, so a renumbering cannot leave this behind silently. */
+#ifndef IOTDATA_NODE_CONFIG_SENSOR_SEND_MASK
+#define IOTDATA_NODE_CONFIG_SENSOR_SEND_MASK 3
+#endif
+
 #ifndef IOTDATA_NODE_CONFIG_SENSOR_TRANSMIT_PERIOD_S
 #define IOTDATA_NODE_CONFIG_SENSOR_TRANSMIT_PERIOD_S (5 * 60)
 #endif

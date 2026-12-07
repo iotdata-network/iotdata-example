@@ -360,8 +360,10 @@ const COMMANDS = {
             '<key>=<hex> ...   e.g. 0x00=03 (key 0, one argument byte) or 0=  (key 0, no argument)\n' +
             '                        a key is 0..255 and is the APPLICATION\'s, not the platform\'s: what it means\n' +
             '                        comes from the device, which is why the value is bytes and not a typed grammar.\n' +
-            '                        the relay\'s one command is 0x00 measure, whose argument is a sensor mask\n' +
-            '                        (0x01 environment, 0x02 solar, absent or 0 = every sensor fitted).',
+            '                        both the relay and the sensor use 0x00 measure, whose argument is a sensor mask\n' +
+            '                        (0x01 environment, 0x02 solar, absent or 0 = every group permitted). on a sensor\n' +
+            '                        the mask is also bounded by its SEND_MASK config row, and a request naming only\n' +
+            '                        groups that row forbids is REFUSED (the reason stays on the node).',
     },
     'raw': { summary: 'send a raw JSON request, e.g. raw \'{"cmd":"stat"}\'' },
 };
@@ -485,6 +487,7 @@ function buildRequest(name, args) {
             throw new Error('raw: invalid JSON: ' + e.message);
         }
         if (req.target === undefined) req.target = opts.target;
+        if (opts.again) req.again = true;
         return req;
     }
     /* The name is sent as typed: the gateway resolves it against iotdata_node_control.h, so one
@@ -501,6 +504,11 @@ function buildRequest(name, args) {
         return word;
     };
     const req = { cmd: name, target: opts.target };
+    /* SET ON EVERY COMMAND, not declared per-command in COMMANDS, because it is not an argument --
+       it says something about the FRAME rather than about what the frame asks for, and "did that
+       land?" is the same question whatever was sent. So it is a global option beside --target,
+       which is the other thing that describes the frame rather than the command. */
+    if (opts.again) req.again = true;
     if (spec.takes === 'settings') req.set = parseSettingsAssignments(args);
     else if (spec.takes === 'station') req.station = parseStation(args[0]);
     else if (spec.takes === 'station+action') {
@@ -649,6 +657,11 @@ function usage() {
     display.log(`  --batch <secs>   survey: how often each relay reports, in SECONDS (default ${DEFAULTS.batch})`);
     display.log('  --id <hex>       survey: the directive id (default: the gateway picks one).');
     display.log('                   Re-sending the SAME id is safe -- relays already surveying pass it on and carry on unchanged');
+    display.log('  --again          send this as a DELIBERATE repeat. A down frame is deduplicated by the hash of its');
+    display.log('                   whole content, so re-sending a command unchanged is thrown by every node that');
+    display.log('                   already saw it -- for 30s where the gateway reaches the node directly, and for a');
+    display.log('                   DAY where a relay is holding it. This adds a DISCRIMINATOR so the frame is new.');
+    display.log('                   Use it when a command seemed not to arrive; never by default, or a flood cannot end');
     display.log('  --dry-run | -n   print the request that would be sent, do not connect');
     display.log('  --verbose | --debug | --help\n');
     display.log('Commands  (spaced or hyphenated: `mesh peers clear`):');
@@ -695,7 +708,8 @@ function parseArgv(argv) {
                 opts.watch = n;
                 i++;
             } else opts.watch = DEFAULTS.watch;
-        } else if (a === '--dry-run' || a === '-n') opts.dryRun = true;
+        } else if (a === '--again') opts.again = true;
+        else if (a === '--dry-run' || a === '-n') opts.dryRun = true;
         else if (a === '--verbose' || a === '-v') opts.verbose = true;
         else if (a === '--debug') opts.debug = true;
         else if (a === '--help' || a === '-h') {

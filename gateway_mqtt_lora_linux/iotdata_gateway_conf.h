@@ -157,12 +157,14 @@ static bool gateway_config_set(const char *const key, const char *const text, co
     }
     const iotdata_node_config_row_t *const row = &iotdata_node_config_table[i];
     iotdata_node_config_value_t v;
-    if (!_iotdata_node_config_parse(row, text, &v)) {
+    /* OPENED BEFORE THE PARSE, so a BLOB's hex has an arena to decode into. See the console's own
+       copy of this comment and the arena's note on iotdata_node_config_update_t. */
+    iotdata_node_config_update_t u;
+    iotdata_node_config_update_begin(&u, false);
+    if (!_iotdata_node_config_parse_into(row, text, &v, &u)) {
         PRINTF_ERROR("config: '%s' is not a %s, for '%s'\n", text, _iotdata_node_config_type_name(row->type), key);
         return false;
     }
-    iotdata_node_config_update_t u;
-    iotdata_node_config_update_begin(&u, false);
     if (!iotdata_node_config_update_stage(&u, row->id, &v) || !iotdata_node_config_update_commit(&u, NULL, NULL)) {
         PRINTF_ERROR("config: '%s' refused for '%s' -- out of range, or read-only\n", text, key);
         return false;

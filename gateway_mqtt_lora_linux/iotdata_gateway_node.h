@@ -1083,14 +1083,24 @@ static bool node_addressed_to_us(const node_state_t *st, const uint16_t station)
 /* `tlv` says what the payload IS. REQUEST for a question, CONTROL for a command, CONFIG for a write
    -- a write is not a verb, so it travels as its own TLV rather than wrapped in a command, exactly
    as SETTINGS does, and since the split a QUESTION is not a verb either. */
-static bool node_send_down(node_state_t *st, const uint8_t *kvbuf, const size_t kvlen, const uint16_t target, const uint8_t tlv) {
+/* `again` says the operator KNOWS this is a repeat and means it. It appends a DISCRIMINATOR, which
+   moves the frame hash and so makes this a new down to every table that would otherwise throw it --
+   iotdata_node_down.h holds the reasoning and mints the value. Absent by default and never
+   inferred: see that header on why an originator must not discriminate every frame. */
+static bool node_send_down(node_state_t *st, const uint8_t *kvbuf, const size_t kvlen, const uint16_t target, const uint8_t tlv, const bool again) {
     bool ok = false;
     const buffer_handle_t h = buffer_acquire(st->pool);
     if (h != BUFFER_NONE) {
         uint8_t *const buf = buffer_data(st->pool, h);
         size_t len = 0;
+        /* DECLARED IN THIS FRAME, not in the `if` below, and that is load-bearing: iotdata_encode_tlv
+           RETAINS the pointer and copies at iotdata_encode_end, so a value staged in a block that
+           ends first ships dead stack. That has happened twice in this tree (see the encoder's own
+           note) and both times only decoding the assembled frame back out caught it. */
+        uint8_t discrim[IOTDATA_NODE_DOWN_DISCRIMINATOR_LEN];
+        const size_t discrim_len = again ? iotdata_node_down_discriminator(discrim, sizeof(discrim), hw_time_ms()) : 0u;
         ok = iotdata_encode_begin(&st->_iotdata_enc, buf, buffer_room(st->pool, h), 0, target, IOTDATA_SEQUENCE_DOWN) == IOTDATA_OK && iotdata_encode_tlv(&st->_iotdata_enc, tlv, kvbuf, (uint8_t)kvlen) == IOTDATA_OK &&
-             iotdata_encode_end(&st->_iotdata_enc, &len) == IOTDATA_OK;
+             (discrim_len == 0u || iotdata_encode_tlv(&st->_iotdata_enc, IOTDATA_NODE_TLV_DISCRIMINATOR, discrim, (uint8_t)discrim_len) == IOTDATA_OK) && iotdata_encode_end(&st->_iotdata_enc, &len) == IOTDATA_OK;
         if (ok) {
             /* WHAT WAS PUT IN THE BUFFER, RECORDED ON IT -- the convention every other filler in
                this tree follows, and the line whose absence lost every held down frame this gateway
@@ -1111,9 +1121,8 @@ static bool node_send_down(node_state_t *st, const uint8_t *kvbuf, const size_t 
                the value, and a caller that forgot would silently lose the bound (NOTES_CONTENT
                §16.2). A revocation is excluded by the helper -- it must always get through. */
             const uint32_t topic = iotdata_node_down_topic_of(tlv, kvbuf, kvlen);
-            const iotdata_node_down_ev_t ev
-                = iotdata_node_down_offer_topic(&st->down, target, buf, len, h, 0u /* the gateway does not model its own air rate: 0 means "assume it fits" */, topic, hw_time_ms());
-            PRINTF_INFO("node: down -> %03" PRIX16 " (%zu bytes, %s, %s)\n", target, len, iotdata_node_down_ev_name(ev), iotdata_node_tlv_name(tlv) ? iotdata_node_tlv_name(tlv) : "?");
+            const iotdata_node_down_ev_t ev = iotdata_node_down_offer_topic(&st->down, target, buf, len, h, 0u /* the gateway does not model its own air rate: 0 means "assume it fits" */, topic, hw_time_ms());
+            PRINTF_INFO("node: down -> %03" PRIX16 " (%zu bytes, %s, %s%s)\n", target, len, iotdata_node_down_ev_name(ev), iotdata_node_tlv_name(tlv) ? iotdata_node_tlv_name(tlv) : "?", (discrim_len > 0u) ? ", discriminated" : "");
             ok = st->tx(buf, (int)len);
         }
         buffer_unref(st->pool, h); /* written straight to the radio (and copied by the DOWN store) */
@@ -1238,7 +1247,7 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
    those are a state block it keeps like any other node, and because a command addressed to the
    gateway's own station is the one channel in the lab that cannot drop a frame: it is where a
    functional claim about the protocol gets made without a radio in the way. */
-static void node_on_mqtt(node_state_t *const st, const uint8_t *kvbuf, const size_t kvlen, const uint16_t target, const uint8_t tlv) {
+static void node_on_mqtt(node_state_t *const st, const uint8_t *kvbuf, const size_t kvlen, const uint16_t target, const uint8_t tlv, const bool again) {
     if (node_addressed_to_us(st, target)) {
         st->stat_rx++;
         if (tlv == IOTDATA_NODE_TLV_REQUEST)
@@ -1257,7 +1266,7 @@ static void node_on_mqtt(node_state_t *const st, const uint8_t *kvbuf, const siz
             node_settings_write(st, kvbuf, kvlen, "from the control channel");
     }
     if (target != iotdata_node_station(st->inode))
-        (void)node_send_down(st, kvbuf, kvlen, target, tlv);
+        (void)node_send_down(st, kvbuf, kvlen, target, tlv, again);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------

@@ -108,7 +108,10 @@ static bool gateway_content_originate(void *const ctx, const uint16_t audience, 
         if (row == NULL || row->told <= 1u)
             (void)iotdata_node_down_topic_forget(&ns->down, topic);
     }
-    return node_send_down(ns, tlv, len, audience, IOTDATA_NODE_TLV_CONTENT);
+    /* NEVER DISCRIMINATED, and it needs no flag: a re-statement of an offer is already a different
+       frame -- the generation bumps and the bytes differ -- so the hash moves on its own. That is
+       also why the count above is kept against a TOPIC rather than a hash. */
+    return node_send_down(ns, tlv, len, audience, IOTDATA_NODE_TLV_CONTENT, false);
 }
 
 /* SEPARATE FROM gateway_content_begin() for the reason the settings attach is separate from
