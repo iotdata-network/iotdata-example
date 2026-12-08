@@ -194,7 +194,7 @@ static bool lora_packet_write(const uint8_t *const packet, const int length) {
 /* THIS NODE RUNS THE MESH PROTOCOL, so STATUS carries the mesh group. Stated here, beside the
    umbrella include it configures, rather than in the build system: it is a fact about this
    application and the next person reads it where the includes are. */
-#define IOTDATA_NODE_MESH 1
+#define IOTDATA_NODE_MESH             1
 #include "iotdata_node_platform.h"
 #include "iotdata_node_down.h"
 #include "iotdata_node_stations.h"

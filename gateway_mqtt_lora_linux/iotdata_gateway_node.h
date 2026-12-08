@@ -66,8 +66,8 @@ typedef struct {
        three reformatted lines in this block. */
     node_room_handler_t room;
     node_control_handler_t control;
-    node_content_handler_t content; /* NULL on a build with no offers table: the TLV is then counted unknown */
-    node_inventory_fn inventory;    /* and the other direction: what we HAVE, when asked */
+    node_content_handler_t content;        /* NULL on a build with no offers table: the TLV is then counted unknown */
+    node_inventory_fn inventory;           /* and the other direction: what we HAVE, when asked */
     node_content_status_fn content_status; /* the volume of it, for every STATUS report */
     /* WHAT WE HAVE ALREADY ACTED ON, including our own originations -- which is what lets a
        gateway act on a BROADCAST at all. See iotdata_node_down.h. */
@@ -456,11 +456,23 @@ static int node_entry_settings(void *ctx, uint8_t *buf, const size_t size, const
      RECEIVE_WINDOW  listens CONTINUOUSLY (a mains-powered Linux process), so node_build_receive
                      states no duration. Fixed 2026-12-08 at the same time as the relay's, and
                      found BY answering this duty (I.7(d) had only been filed against the relay).
-     DOWN_VERDICT    **NOT honoured, and this is the asymmetry I.8 names.** This layer airs a frame
-                     its own dedup judges a duplicate -- the log says `duplicate` and the frame goes
-                     anyway -- because an operator re-asking a question must not be silently
-                     dropped. The relay does the opposite with the same verdict. Neither is wrong;
-                     nobody chose the pair, and I.8's open half is which one is right.
+     DOWN_VERDICT    NOT honoured, AND THAT IS CORRECT FOR WHAT THIS LAYER IS (settled 2026-12-08
+                     from Matt's architecture; this answer and I.8 both previously read it as a
+                     defect). A gateway is an MQTT<->air bridge, not a flooding mesh node: **what
+                     arrives from MQTT is unique by construction**, so there is nothing to dedup on
+                     the way down. The DUP this layer sees comes from reusing the HOLD table's
+                     offer function -- there `DUP` means "I already hold this exact frame for this
+                     target", which is no reason to stay off the air and arguably a reason to try
+                     it, since a held frame is one that has NOT been delivered.
+                     (TWO MQTT CLIENTS SENDING THE SAME COMMAND would be a genuine duplicate, and
+                     this gateway deliberately does NOT dedup that. Changing it would be an
+                     architectural decision, not a fix.)
+                     THIS LAYER'S REAL DEDUP IS UPWARD AND IS `ddup`: co-existing gateways hearing
+                     the same node from different physical locations, deduped on {station, sequence}
+                     on a peering fast path before anything is published to MQTT. It is independent
+                     of mesh -- a gateway does not need to be a mesh node -- although the ring it
+                     uses is still owned by `mesh_state` and named `iotdata_mesh_dedup_*`, which is
+                     an ownership mismatch rather than a coupling that bites today.
      PAGED_REPORT    this layer does not page its own reports: PARTIAL is produced by the platform's
                      builders it calls, so the platform's instrumentation applies unchanged.
      COUNTERS        the platform's own, maintained by the platform's paths -- unlike the relay,
@@ -472,16 +484,9 @@ IOTDATA_NODE_LAYER_DECLARE(5);
 
 static const iotdata_node_build_fn node_build_table[IOTDATA_NODE_TLV_SYSTEM_COUNT] = {
     /* RECEIVE: FILLED 2026-11-26 -- H1, closed, and it needed the scheduler half too */
-    [IOTDATA_NODE_TLV_RECEIVE] = node_entry_receive,
-    [IOTDATA_NODE_TLV_VERSION] = node_entry_version,
-    [IOTDATA_NODE_TLV_VARIANT] = node_entry_variant,
-    [IOTDATA_NODE_TLV_REQUEST] = node_entry_request,
-    [IOTDATA_NODE_TLV_CONTROL] = node_entry_control,
-    [IOTDATA_NODE_TLV_STATUS] = node_entry_status,
-    [IOTDATA_NODE_TLV_CONFIG] = node_entry_config,
-    [IOTDATA_NODE_TLV_DIAGNOSTICS] = node_entry_diagnostics,
-    [IOTDATA_NODE_TLV_CONTENT] = node_entry_content,
-    [IOTDATA_NODE_TLV_SETTINGS] = node_entry_settings,
+    [IOTDATA_NODE_TLV_RECEIVE] = node_entry_receive, [IOTDATA_NODE_TLV_VERSION] = node_entry_version,   [IOTDATA_NODE_TLV_VARIANT] = node_entry_variant, [IOTDATA_NODE_TLV_REQUEST] = node_entry_request,
+    [IOTDATA_NODE_TLV_CONTROL] = node_entry_control, [IOTDATA_NODE_TLV_STATUS] = node_entry_status,     [IOTDATA_NODE_TLV_CONFIG] = node_entry_config,   [IOTDATA_NODE_TLV_DIAGNOSTICS] = node_entry_diagnostics,
+    [IOTDATA_NODE_TLV_CONTENT] = node_entry_content, [IOTDATA_NODE_TLV_SETTINGS] = node_entry_settings,
 };
 
 // -----------------------------------------------------------------------------------------------------------------------------------------

@@ -2353,7 +2353,7 @@ static bool test_ctrl_short_names(void) {
     ASSERT(ctrl_staged(&st));
     ASSERT_EQ_INT(ctrl_staged_len(&st), 3);
     ASSERT_EQ_INT(ctrl_staged_bytes(&st)[0], IOTDATA_NODE_SUBJECT_NODE); /* a SUBSYSTEM: the value is a verb */
-    ASSERT(memcmp(asked, ctrl_staged_bytes(&st), 3) != 0); /* DIFFERENT bytes, which they were not before */
+    ASSERT(memcmp(asked, ctrl_staged_bytes(&st), 3) != 0);               /* DIFFERENT bytes, which they were not before */
     ASSERT(iotdata_node_subject_has_selection(asked[0]) && iotdata_node_subject_has_action(ctrl_staged_bytes(&st)[0]));
 
     /* AND THEY TRAVEL AS THE SAME TYPE, which is the migration (2026-12-06) and the real test here.
@@ -2474,7 +2474,7 @@ static bool test_mesh_node_table_report(void) {
     iotdata_node_settings_defaults(&fset, 0x0123u);
     (void)filter_write(&ps, &fset, 0u, 0x0AF9u, IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK);
 
-    ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY), 3);   /* two sensors AND the relay we hear beacon from */
+    ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY), 3); /* two sensors AND the relay we hear beacon from */
     ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY), 1); /* of those three, one has beaconed */
     ASSERT_EQ_INT(exec_node_table_count(IOTDATA_NODE_STATUS_FILTERS_ENTRY), 1);
 
@@ -2677,17 +2677,9 @@ static bool test_content_volume_json(void) {
     uint8_t kv[128];
     iotdata_kvr_t b;
     iotdata_kvr_init(&b, kv, sizeof(kv));
-    const iotdata_node_status_t s = { .content = { .present = true,
-                                                   .objects = 3u,
-                                                   .complete = 2u,
-                                                   .manifests = 2u,
-                                                   .bytes_held = 512u,
-                                                   .chunks_held = 16u,
-                                                   .chunks_wanted = 30u,
-                                                   .idle_avg_s = 7u,
-                                                   .space_free_bytes = 65536u,
-                                                   .has_space = true,
-                                                   .persistent = true } };
+    const iotdata_node_status_t s = {
+        .content = { .present = true, .objects = 3u, .complete = 2u, .manifests = 2u, .bytes_held = 512u, .chunks_held = 16u, .chunks_wanted = 30u, .idle_avg_s = 7u, .space_free_bytes = 65536u, .has_space = true, .persistent = true }
+    };
     ASSERT(iotdata_node_status_encode(&s, &b, IOTDATA_NODE_STATUS_SCOPE_CONTENT, NULL, 0) > 0);
 
     cJSON *const root = cJSON_CreateObject();
@@ -2758,9 +2750,7 @@ static bool test_content_inventory_json(void) {
     uint8_t val[IOTDATA_TLV_VALUE_MAX];
     size_t at = iotdata_content_header_encode(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL);
     ASSERT(at == IOTDATA_CONTENT_HEADER_SIZE);
-    const iotdata_content_inventory_item_t e = {
-        .id = 0x001003u, .state = IOTDATA_CONTENT_STATE_FETCHING, .flags = IOTDATA_CONTENT_INVENTORY_FLAG_PERSISTENT, .size = 448u, .held = 96u, .since_s = 7u
-    };
+    const iotdata_content_inventory_item_t e = { .id = 0x001003u, .state = IOTDATA_CONTENT_STATE_FETCHING, .flags = IOTDATA_CONTENT_INVENTORY_FLAG_PERSISTENT, .size = 448u, .held = 96u, .since_s = 7u };
     at += iotdata_content_inventory_item_encode(&val[at], sizeof(val) - at, &e);
 
     cJSON *root = cJSON_CreateObject();
@@ -2771,7 +2761,7 @@ static bool test_content_inventory_json(void) {
     ASSERT(strstr(out, "\"subkind\":\"inventory\"") != NULL);
     ASSERT(strstr(out, "\"scope\":\"items\"") != NULL);
     ASSERT(strstr(out, "\"selection\":\"all\"") != NULL); /* which of the three questions this answers */
-    ASSERT(strstr(out, "\"selected\"") == NULL);            /* and ALL names no object, so there is nothing to name */
+    ASSERT(strstr(out, "\"selected\"") == NULL);          /* and ALL names no object, so there is nothing to name */
     ASSERT(strstr(out, "\"content_id\":4099") != NULL);
     ASSERT(strstr(out, "\"state\":\"fetching\"") != NULL);
     /* BYTES, NOT CHUNKS -- the one thing §15's record gains over the STATUS row it replaces, and
@@ -2785,8 +2775,7 @@ static bool test_content_inventory_json(void) {
     /* THE MANIFESTS SCOPE: whole manifest values, nested, rendered by the same function that
        renders an advertisement because they are the same bytes. */
     at = iotdata_content_header_encode(val, sizeof(val), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, 0x001003u);
-    const iotdata_content_manifest_t m = { .id = 0x001003u, .generation = 5u, .size = 448u, .hash = 0xABCDEF0123456789u, .sig_id = IOTDATA_CONTENT_SIG_NONE,
-                                           .expiry_m = 60u, .encoding = 0x10u, .name = "image-0.9.11" };
+    const iotdata_content_manifest_t m = { .id = 0x001003u, .generation = 5u, .size = 448u, .hash = 0xABCDEF0123456789u, .sig_id = IOTDATA_CONTENT_SIG_NONE, .expiry_m = 60u, .encoding = 0x10u, .name = "image-0.9.11" };
     at += iotdata_content_manifest_encode(&val[at], sizeof(val) - at, &m);
     root = cJSON_CreateObject();
     ASSERT(root != NULL);
@@ -3873,8 +3862,15 @@ static bool test_gateway_settings_fused_and_pinned(void) {
     _iotdata_node_settings_pin = 0;
     _iotdata_node_settings_pin_report = 0;
     {
-        char *pargv[] = { (char *)(uintptr_t)"gw", (char *)(uintptr_t)"--config", cfg, (char *)(uintptr_t)"--overlay", ovl, (char *)(uintptr_t)"--mesh-beacon-interval-s", (char *)(uintptr_t)"45",
-                          (char *)(uintptr_t)"--node-report-receive", (char *)(uintptr_t)"on-period:90m/70" };
+        char *pargv[] = { (char *)(uintptr_t)"gw",
+                          (char *)(uintptr_t)"--config",
+                          cfg,
+                          (char *)(uintptr_t)"--overlay",
+                          ovl,
+                          (char *)(uintptr_t)"--mesh-beacon-interval-s",
+                          (char *)(uintptr_t)"45",
+                          (char *)(uintptr_t)"--node-report-receive",
+                          (char *)(uintptr_t)"on-period:90m/70" };
         ASSERT(gateway_config_load(9, pargv));
     }
     ASSERT_EQ_INT(iotdata_node_config_u16(MESH_BEACON_INTERVAL_S), 45);
@@ -3920,8 +3916,8 @@ static bool test_gateway_settings_fused_and_pinned(void) {
         iotdata_kvr_add(&kv, IOTDATA_NODE_SETTINGS_REPORT, e, (uint8_t)sizeof(e));
         ASSERT(iotdata_node_settings_apply(&gateway_settings, kvbuf, kv.len));
     }
-    ASSERT_EQ_INT(iotdata_node_settings_window_s(&gateway_settings), 70);                        /* held, whole */
-    ASSERT_EQ_INT(iotdata_node_settings_interval_s(&gateway_settings) / 60u, 90);                /* and so is its period */
+    ASSERT_EQ_INT(iotdata_node_settings_window_s(&gateway_settings), 70);                                 /* held, whole */
+    ASSERT_EQ_INT(iotdata_node_settings_interval_s(&gateway_settings) / 60u, 90);                         /* and so is its period */
     ASSERT_EQ_INT(iotdata_node_settings_period_s(&gateway_settings, IOTDATA_NODE_TLV_STATUS), 45u * 60u); /* took */
 
     _iotdata_node_settings_pin = 0;
@@ -3962,8 +3958,8 @@ static bool test_settings_set_builds_records(void) {
         else if (key == IOTDATA_NODE_SETTINGS_REPORT && vlen >= 1) {
             records++;
             if (val[0] == IOTDATA_NODE_TLV_STATUS && vlen == IOTDATA_NODE_SETTINGS_REPORT_HEAD + 2u * IOTDATA_NODE_SETTINGS_RULE_SIZE) {
-                saw_status = val[1] == IOTDATA_NODE_TRIGGER_ON_PERIOD && iotdata_node_settings_get_u16(val, 2) == 360u && val[8] == IOTDATA_NODE_TRIGGER_ON_CHANGE &&
-                             iotdata_node_settings_get_u16(val, 9) == 1u && iotdata_node_settings_get_u16(val, 11) == 0x0001u;
+                saw_status = val[1] == IOTDATA_NODE_TRIGGER_ON_PERIOD && iotdata_node_settings_get_u16(val, 2) == 360u && val[8] == IOTDATA_NODE_TRIGGER_ON_CHANGE && iotdata_node_settings_get_u16(val, 9) == 1u &&
+                             iotdata_node_settings_get_u16(val, 11) == 0x0001u;
             }
             /* AN EMPTY LIST IS STILL A RECORD, which is the whole reason omission and emptiness are
                different things: `never` has to be sayable, and leaving a subject out of a write
@@ -4027,7 +4023,7 @@ static bool test_config_set_builds_records(void) {
     /* THE KVR RECORD since 2026-12-06: [key][vlen][value], and NO TYPE ON THE WIRE. The `type` in
        the JSON above chose the WIDTH to frame and was not sent -- the node reads the key against its
        own table. Same size as the old [id:12|type:4][value]: two bytes of head either way. */
-    ASSERT_EQ_INT(n, 3u + 6u); /* key+vlen+u8, then key+vlen+u32 */
+    ASSERT_EQ_INT(n, 3u + 6u);  /* key+vlen+u8, then key+vlen+u32 */
     ASSERT_EQ_INT(out[0], 81u); /* the id IS the key */
     ASSERT_EQ_INT(out[1], 1u);  /* vlen: one byte of value */
     ASSERT_EQ_INT(out[2], 20u);
@@ -4704,7 +4700,6 @@ static bool test_version_request_honours_the_key_selection(void) {
 
 int main(void) {
     setbuf(stdout, NULL);
-
 
     BUFFER_POOL_INIT(t_pool, TEST_POOL_COUNT, TEST_FRAME_MAX + 8, 0);
 
