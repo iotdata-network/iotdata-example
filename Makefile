@@ -2,7 +2,7 @@
 include ../iotdata-platform/make/config.mk
 
 NATIVE   = simulator gateway_mqtt_lora_linux
-EMBEDDED = simulator_lora_esp32 sensor_lora_esp32
+EMBEDDED = simulator_lora_esp32 sensor_lora_esp32 survey_lora_esp32
 
 .DEFAULT_GOAL := all
 .PHONY: all native embedded everything clean config help $(NATIVE) $(EMBEDDED)
