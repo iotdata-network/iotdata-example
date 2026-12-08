@@ -3172,12 +3172,56 @@ static bool test_ctrl_response_topic_is_shared(void) {
     trace_state_t tv;
     survey_begin(&sv, "pre", &t_inode, &t_mesh, &t_pool);
     trace_begin(&tv, "pre", &t_inode, &t_mesh, &t_pool);
-    (void)ctrl_begin(&st, "pre", &t_inode, &ns, &sv, &tv, &t_pool);
+    /* stat is OPTIONAL and NULL here on purpose: the push is guarded, so a ctrl driven with no
+       summary line attached must still work -- which is how every test below drives it (I.32). */
+    stat_state_t t_stat = { 0 };
+    (void)ctrl_begin(&st, "pre", &t_inode, &ns, &sv, &tv, &t_pool, &t_stat);
+    ASSERT(st.stat == &t_stat); /* held, so the arrivals it counts can be reported */
 
     ASSERT(strcmp(st.topic_req, "pre/manage/req") == 0);
     ASSERT(strcmp(st.topic_from, "pre/manage/from") == 0);
     ASSERT(strcmp(ns.topic_from, st.topic_from) == 0);
     ASSERT(st.node == &ns); /* the node a drained command goes to is held, not re-supplied each tick */
+    return true;
+}
+
+/* AN ARRIVAL IS COUNTED EVEN WHEN THE REQUEST IS RUBBISH, which is the whole value of the counter
+   (I.32). Reporting only what was UNDERSTOOD cannot answer the question a control-plane outage
+   turns on -- "did the operator's request reach this process at all?" -- because a request that
+   never arrived and one that arrived and was rejected both leave the understood count at zero.
+   During a diagnostics dump the gateway stages nothing and airs nothing, and until this counter
+   was reportable there was no way to tell which of those two was happening. */
+static bool test_ctrl_reports_every_arrival_to_the_summary_line(void) {
+    ctrl_state_t st;
+    ctrl_test_state(&st);
+    stat_state_t seen = { 0 };
+    st.stat = &seen;
+
+    ctrl_test_feed(&st, "{\"cmd\":\"no-such-command\",\"target\":\"0x123\"}");
+    ASSERT_EQ_INT(seen.stat_req_rx, 1u);  /* IT ARRIVED -- and that is true however bad it was */
+    ASSERT_EQ_INT(seen.stat_req_bad, 1u); /* and it is also counted as one we could not use */
+
+    ctrl_test_feed(&st, "not json at all");
+    ASSERT_EQ_INT(seen.stat_req_rx, 2u); /* unparseable still ARRIVED: the count is of arrivals */
+    ASSERT_EQ_INT(seen.stat_req_bad, 2u);
+
+    ctrl_test_feed(&st, "{\"cmd\":\"vers\",\"target\":\"0x123\"}");
+    ASSERT_EQ_INT(seen.stat_req_rx, 3u);
+    ASSERT_EQ_INT(seen.stat_req_bad, 2u); /* a good one does not move `bad`, so the two are separable */
+    ctrl_test_drop(&st);                  /* the good one STAGED a frame: release it or the pool leak check fires */
+    return true;
+}
+
+/* AND IT SURVIVES HAVING NOWHERE TO REPORT TO. Every other ctrl test drives a state with no stat
+   attached, so this is already covered implicitly -- but implicitly is not a claim, and a NULL
+   dereference in a counter push would be a crash introduced by instrumentation. */
+static bool test_ctrl_without_a_summary_line_still_works(void) {
+    ctrl_state_t st;
+    ctrl_test_state(&st);
+    ASSERT(st.stat == NULL);
+    ctrl_test_feed(&st, "{\"cmd\":\"vers\",\"target\":\"0x123\"}");
+    ASSERT_EQ_INT(st.stat_req_rx, 1u); /* its own counters still move; only the reporting is absent */
+    ctrl_test_drop(&st);
     return true;
 }
 
@@ -4804,6 +4848,8 @@ int main(void) {
     RUN_TEST(trace_request_shapes_each_leg);
     RUN_TEST(diag_ticks_air_through_their_mesh);
     RUN_TEST(ctrl_response_topic_is_shared);
+    RUN_TEST(ctrl_reports_every_arrival_to_the_summary_line);
+    RUN_TEST(ctrl_without_a_summary_line_still_works);
     RUN_TEST(ctrl_unknown_command_stages_nothing);
     RUN_TEST(ctrl_bad_json_stages_nothing);
     RUN_TEST(ctrl_target_defaults_to_broadcast);

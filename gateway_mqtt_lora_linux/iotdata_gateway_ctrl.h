@@ -127,6 +127,11 @@ typedef struct {
     char _buffer_blackbox_rec[BLACKBOX_LINE_MAX];
     /* stats (the queue keeps its own: added, expired, rejected) */
     uint32_t stat_req_rx, stat_req_bad;
+    /* WHERE THOSE TWO GET REPORTED (I.32). They are counted here and were readable nowhere but a
+       unit test, so "did the operator's request arrive?" had no answer from outside the process --
+       which is the question a dump-time outage turns on. stat is included BELOW ctrl, so this is a
+       downward edge and the push is the right direction; stat cannot read up into us. */
+    stat_state_t *stat;
 } ctrl_state_t;
 
 /* The mosquitto message callback has no user-data argument, so the state is reached
@@ -759,6 +764,10 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
         PRINTF_ERROR("ctrl: bad JSON request (%d bytes)\n", len);
         st->stat_req_bad++;
     }
+    /* ONE PUSH, ON EVERY PATH THROUGH THIS CALLBACK (I.32). Both totals, after the sixteen
+       rejection arms above have had their say, so no arm has to remember to report and none of them
+       can be the one that forgets. See stat_set_ctrl_counts for why totals and not increments. */
+    stat_set_ctrl_counts(st->stat, st->stat_req_rx, st->stat_req_bad);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -965,9 +974,9 @@ void ctrl_tick(ctrl_state_t *const st, const uint32_t now_ms) {
     }
 }
 
-bool ctrl_begin(ctrl_state_t *st, const char *topic_prefix, iotdata_node_t *inode, node_state_t *node, survey_state_t *survey, trace_state_t *trace, buffer_pool_t *pool) {
+bool ctrl_begin(ctrl_state_t *st, const char *topic_prefix, iotdata_node_t *inode, node_state_t *node, survey_state_t *survey, trace_state_t *trace, buffer_pool_t *pool, stat_state_t *stat) {
     assert(st && node && survey && trace && pool);
-    *st = (ctrl_state_t){ .inode = inode, .node = node, .survey = survey, .trace = trace, .pool = pool };
+    *st = (ctrl_state_t){ .inode = inode, .node = node, .survey = survey, .trace = trace, .pool = pool, .stat = stat };
     buffer_queue_init(&st->queue, st->queue_slot, CTRL_QUEUE_MAX, pool);
     buffer_queue_set_tag_name(&st->queue, ctrl_tag_name);
     snprintf(st->topic_req, sizeof(st->topic_req), "%s" IOTDATA_NODE_MQTT_MANAGE_TOPIC_REQ, topic_prefix);

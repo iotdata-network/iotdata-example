@@ -597,7 +597,7 @@ int main(int argc, char *argv[]) {
         ddup_peers_begin(&state->ddup_peers);
         state->process_state.peers_ddup = &state->ddup_peers; /* NULL otherwise: the loop skips it */
     }
-    if (!ctrl_begin(&state->ctrl_state, iotdata_node_config_string(MQTT_TOPIC_PREFIX), &state->inode, &state->node_state, &state->survey_state, &state->trace_state, &s_pool))
+    if (!ctrl_begin(&state->ctrl_state, iotdata_node_config_string(MQTT_TOPIC_PREFIX), &state->inode, &state->node_state, &state->survey_state, &state->trace_state, &s_pool, &state->stat_state))
         goto end_ddup;
 
     // PROCESS

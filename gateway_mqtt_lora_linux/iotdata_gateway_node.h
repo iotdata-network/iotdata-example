@@ -340,7 +340,7 @@ static int node_build_config(const node_state_t *st, uint8_t *buf, const size_t 
 static int node_build_diagnostics(node_state_t *st, uint8_t *buf, const size_t size, iotdata_node_partial_t *partial) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
-    iotdata_kvr_add_u8(&kv, IOTDATA_NODE_DIAGNOSTICS_TYPE, IOTDATA_NODE_DIAG_BLACKBOX);
+    iotdata_kvr_add_u8(&kv, IOTDATA_NODE_DIAGNOSTICS_TYPE, IOTDATA_NODE_DIAGNOSTICS_TYPE_BLACKBOX);
     size_t cursor = (partial) ? (size_t)partial->cursor : 0u;
     size_t prev = cursor;
     /* AND THE BUDGET THAT BOUNDS THE WALK, beside the cursor because they rewind together (I.11):

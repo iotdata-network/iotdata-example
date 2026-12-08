@@ -120,6 +120,7 @@ typedef struct {
     uint32_t forwards_rx, forwards_unwrapped, duplicates, beacons_tx, acks_tx, ctrl_rx, ctrl_err;
     uint32_t send_cycles, send_entries, recv_cycles, recv_entries, injected;
     uint32_t held, released, dropped_peer; /* the election, reported as deltas like the rest */
+    uint32_t req_rx, req_bad;              /* operator requests off MQTT, see stat_on_ctrl_request */
 } stat_delta_t;
 
 typedef struct {
@@ -134,6 +135,21 @@ typedef struct {
     int peers_count;
     char _buffer_topic[STAT_TOPIC_STR_MAX + 8];
     char _buffer_stat[STAT_STRING_MAX];
+    /* OPERATOR REQUESTS ARRIVING OFF MQTT (I.32, 2026-12-08), PUSHED IN FROM ctrl RATHER THAN READ
+       OUT OF IT. Every other group on the summary line is READ from a module below this one --
+       stat reads mesh->stat_*, ddup->stat_*, the pool -- but ctrl is included ABOVE stat, which is
+       the gateway's include order being its dependency DAG, so there is no downward edge to read
+       along. ctrl calls in instead.
+     *
+     * WHY IT IS WORTH A FIELD. `ctrl_state_t` has counted `stat_req_rx` and `stat_req_bad` since it
+     * was written, incremented on the FIRST line of the MQTT callback before any parsing -- and
+     * nothing could read either but a unit test. That made one question unanswerable from outside:
+     * **did the operator's request arrive at all?** During a diagnostics dump the gateway stages
+     * nothing and airs nothing, and with no counter for arrivals there is no way to tell a request
+     * that never reached the process from one that reached it and was starved. `mesh{ctrl=N}` does
+     * NOT answer it -- that is mesh_stat_total(), control frames on the AIR, and reading it as an
+     * MQTT arrival count is a mistake this entry was briefly built on. */
+    uint32_t stat_req_rx, stat_req_bad;
     stat_delta_t _delta_last;  /* previous counter values, for the "since last line" deltas */
     const buffer_pool_t *pool; /* frame memory, reported so the ceiling is measured and not assumed */
 } stat_state_t;
@@ -181,6 +197,23 @@ static inline stat_station_t *stat_station_find_or_create(stat_state_t *s, uint1
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 // -----------------------------------------------------------------------------------------------------------------------------------------
+
+/* WHAT ctrl HAS SEEN ON THE REQUEST TOPIC, pushed as TOTALS rather than as increments, which is
+   what every other group on this line already consumes -- stat subtracts `last` to print a delta,
+   so totals are the shape it wants. It also means ONE call site instead of seventeen: `req` is
+   bumped on the first line of the MQTT callback before any parsing, and `bad` in sixteen separate
+   rejection arms, and pushing increments would have meant touching all of them and getting one
+   wrong eventually.
+
+   ARRIVALS ARE THE POINT. Counting only what was understood cannot distinguish "the operator's
+   request never reached this process" from "it reached it and nothing came of it" -- and during a
+   diagnostics dump that is the entire question (I.32). */
+void stat_set_ctrl_counts(stat_state_t *s, const uint32_t req_rx, const uint32_t req_bad) {
+    if (!s)
+        return;
+    s->stat_req_rx = req_rx;
+    s->stat_req_bad = req_bad;
+}
 
 void stat_on_link_rx_packet(stat_state_t *s, uint16_t length) {
     s->link.rx_packets++;
@@ -637,6 +670,11 @@ const char *stat_build_stat_string(char *const buf, const size_t size, stat_stat
         last->injected = ddup->stat_injected;
     }
     STAT_APPEND(", mqtt{%s, disconnects=%" PRIu32 "}", mqtt_is_connected() ? "up" : "down", mqtt_stats()->disconnects);
+    /* BESIDE mqtt{}, BECAUSE THAT IS THE QUESTION IT ANSWERS: the link is up, but is anything
+       coming in on it? Deltas like every other group, so a line reads "this minute". */
+    STAT_APPEND(", ctrl{req=%" PRIu32 ", bad=%" PRIu32 "}", s->stat_req_rx - last->req_rx, s->stat_req_bad - last->req_bad);
+    last->req_rx = s->stat_req_rx;
+    last->req_bad = s->stat_req_bad;
     if (s->pool)
         STAT_APPEND(", buffers{%u/%u, hi=%u, fail=%" PRIu32 "}", (unsigned)buffer_pool_used(s->pool), (unsigned)buffer_pool_total(s->pool), (unsigned)buffer_pool_high_water(s->pool), buffer_pool_fails(s->pool));
 #undef STAT_APPEND
