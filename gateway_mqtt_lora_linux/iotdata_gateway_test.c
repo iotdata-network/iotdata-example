@@ -2298,11 +2298,12 @@ static bool test_ctrl_short_names(void) {
         { "{\"cmd\":\"diag-bbox-disable\",\"target\":\"0x123\"}", { 0x42, 0x02, 0x00, 0x00 }, 4 },
         { "{\"cmd\":\"diag-bbox-clear\",\"target\":\"0x123\"}", { 0x42, 0x01, 0x01 }, 3 },
         { "{\"cmd\":\"diag-bbox-dump\",\"target\":\"0x123\"}", { 0x42, 0x01, 0x02 }, 3 },
-        /* the cart rides on RECORDER as it rode on DIAGNOSTICS, and carries its open/close as a fixed
-           argument the command name chooses -- the same shape as the recorder's enable/disable above.
-           It is not the recorder and wants a home of its own: NOTES_ISSUES.md I.18 */
-        { "{\"cmd\":\"diag-cart-enable\",\"target\":\"0x123\"}", { 0x42, 0x02, 0x03, 0x01 }, 4 },
-        { "{\"cmd\":\"diag-cart-disable\",\"target\":\"0x123\"}", { 0x42, 0x02, 0x03, 0x00 }, 4 },
+        /* `diag-cart-enable` AND `diag-cart-disable` WERE HERE, as RECORDER 0x42 action 0x03, and are
+           gone (I.18/I.6, 2026-12-08). They were platform NAMES for a verb the platform does not
+           implement: the cart is the RELAY's own application CONTROL key 0x01 now, sent by key with
+           `ctrl-send` and named only on the relay's own console. This table is the PLATFORM's
+           vocabulary, so there is nothing here to replace them with -- which is the fix, not a gap.
+           RECORDER's action 0x03 is free. */
         /* a filter scope is carried even when zero: SCOPE_ALL is a real instruction, where an
            absent STATUS scope already means the default groups */
         /* THE CLEAR IS A WRITE WITH NO VALUE, and the all/manual/auto scope has no wire form at all

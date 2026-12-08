@@ -287,12 +287,12 @@ const COMMANDS = {
     'diag-bbox-clear': { summary: 'clear recordings' },
     'diag-bbox-dump': { summary: 'dump recordings (to console)' },
 
-    // --- diag: the cart -----------------------------------------------------------------------
-    // The other half of CART_INTERVAL_MIN=0: with no periodic window, this is the ONLY way the
-    // rail comes up, so it is the one command on this list a remote site depends on. Disable is
-    // the way back from a window that will not close, short of the node's own two-hour backstop.
-    'diag-cart-enable': { summary: 'open the cart window now (power the side unit)' },
-    'diag-cart-disable': { summary: 'close the cart window now (cut the side unit)' },
+    // --- the cart -------------------------------------------------------------------------------
+    // `diag-cart-enable` AND `diag-cart-disable` WERE HERE and are gone (I.18/I.6, 2026-12-08): the
+    // cart is the RELAY's own CONTROL key now, not a platform verb, so it is sent by key with
+    // `ctrl-send 0x01=01` / `0x01=00` and its operational note lives in that command's help below.
+    // It is named on the relay's OWN console as `cart open|close`, which is the only place a word
+    // for an application key can be resolved -- see _APP in iotdata_node_control.h.
 
     // --- node management ----------------------------------------------------------------------
     // The tables have no read command of their own: each is `stat` with that table's scope word,
@@ -366,6 +366,11 @@ const COMMANDS = {
             '<key>=<hex> ...   e.g. 0x00=03 (key 0, one argument byte) or 0=  (key 0, no argument)\n' +
             '                        a key is 0..255 and is the APPLICATION\'s, not the platform\'s: what it means\n' +
             '                        comes from the device, which is why the value is bytes and not a typed grammar.\n' +
+            '                        0x01=01 / 0x01=00 on a RELAY opens and closes the CART window -- the 5V rail to\n' +
+            '                        the side Pi and modem. With CART_INTERVAL_MIN=0 there is no periodic window, so\n' +
+            '                        this is the ONLY way the rail comes up: it is the one key here a remote site\n' +
+            '                        depends on. 0x01=00 is the way back from a window that will not close, short of\n' +
+            '                        the node\'s own two-hour backstop. (It was `diag-cart-enable` until 2026-12-08.)\n' +
             '                        both the relay and the sensor use 0x00 measure, whose argument is a sensor mask\n' +
             '                        (0x01 environment, 0x02 solar, absent or 0 = every group permitted). on a sensor\n' +
             '                        the mask is also bounded by its SEND_MASK config row, and a request naming only\n' +

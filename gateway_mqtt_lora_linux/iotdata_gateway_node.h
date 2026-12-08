@@ -164,11 +164,18 @@ static int node_build_receive(const node_state_t *st, uint8_t *buf, const size_t
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
     if (st->settings != NULL) {
-        if (iotdata_node_select_has_key(sel, sellen, IOTDATA_NODE_RECEIVE_DURATION_S)) {
-            const uint16_t duration_s = iotdata_node_settings_window_s(st->settings);
-            if (duration_s != 0u)
-                iotdata_kvr_add_u16(&kv, IOTDATA_NODE_RECEIVE_DURATION_S, duration_s);
-        }
+        /* THIS NODE STATES NO DURATION EITHER, for the relay's reason exactly (I.7(d), fixed here
+         * 2026-12-08). A gateway is a mains-powered Linux process: it listens continuously, so it
+         * must say NOTHING here rather than a number -- 0 is "unstated", which a holder reads as
+         * the system default, and the platform's own builder spells it `receive_always ? 0 :
+         * window_s` so that "unstated" and "a window too short to use" cannot look alike.
+         *
+         * FOUND BY WRITING OUT IOTDATA_NODE_LAYER_DUTIES, which is the seam working before it had
+         * ever failed a build: I.7(d) was filed against the RELAY, and answering the RECEIVE_WINDOW
+         * duty for the second substituting layer meant reading this function, which had the same
+         * defect for the same reason. The window setting is a cadence scope on an always-on node,
+         * not a duty cycle it keeps. */
+        (void)0;
         if (iotdata_node_select_has_key(sel, sellen, IOTDATA_NODE_RECEIVE_KINDS)) {
             const uint16_t kinds = iotdata_node_settings_kinds(st->settings);
             if (kinds != (uint16_t)IOTDATA_CONTENT_KINDS_ANY)
@@ -440,6 +447,28 @@ static int node_entry_settings(void *ctx, uint8_t *buf, const size_t size, const
     /* STRAIGHT THROUGH: SETTINGS' selection is a list of keys, not a scope. */
     return node_build_settings((node_state_t *)ctx, buf, size, sel, sellen);
 }
+
+/* THIS LAYER'S ANSWERS TO IOTDATA_NODE_LAYER_DUTIES (I.10), and two of them differ from the
+   relay's -- which is the point of answering them per layer rather than asserting one behaviour:
+
+     BUILD_TABLE     complete; iotdata_gateway_test.c asserts the dispatch answers every reportable
+                     type.
+     RECEIVE_WINDOW  listens CONTINUOUSLY (a mains-powered Linux process), so node_build_receive
+                     states no duration. Fixed 2026-12-08 at the same time as the relay's, and
+                     found BY answering this duty (I.7(d) had only been filed against the relay).
+     DOWN_VERDICT    **NOT honoured, and this is the asymmetry I.8 names.** This layer airs a frame
+                     its own dedup judges a duplicate -- the log says `duplicate` and the frame goes
+                     anyway -- because an operator re-asking a question must not be silently
+                     dropped. The relay does the opposite with the same verdict. Neither is wrong;
+                     nobody chose the pair, and I.8's open half is which one is right.
+     PAGED_REPORT    this layer does not page its own reports: PARTIAL is produced by the platform's
+                     builders it calls, so the platform's instrumentation applies unchanged.
+     COUNTERS        the platform's own, maintained by the platform's paths -- unlike the relay,
+                     this layer calls them, so iotdata_node_t's stat_* are live here. ctrl's
+                     stat_req_rx/req_bad are this layer's own and are pushed into stat (I.32).
+
+   Adding a duty to the platform's list breaks this build until somebody reads it. */
+IOTDATA_NODE_LAYER_DECLARE(5);
 
 static const iotdata_node_build_fn node_build_table[IOTDATA_NODE_TLV_SYSTEM_COUNT] = {
     /* RECEIVE: FILLED 2026-11-26 -- H1, closed, and it needed the scheduler half too */
