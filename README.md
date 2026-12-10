@@ -208,7 +208,7 @@ repeatable output.
   15  radiation_monitor     7   56%  7
 ```
 
-## simulator_sensor_lora_esp32/ — ESP32 LoRa Transmitter
+## simulator_lora_esp32/ — ESP32 LoRa Transmitter
 
 The same multi-sensor simulator running on an ESP32-C3, transmitting iotdata
 packets over LoRa via an EBYTE E22-xxxTxxD module (DIP variant). No real sensors
@@ -225,7 +225,7 @@ Requires the E22 radio driver installed at `/opt/e22900t22u`:
 Build and flash:
 
 ```bash
-cd simulator_sensor_lora_esp32
+cd simulator_lora_esp32
 . ${IDF_PATH}/export.sh
 idf.py set-target esp32c3
 idf.py build
@@ -366,102 +366,13 @@ device: e22 tx #000059: stn=14   wind_station       seq=000003 bytes=11  hex: 60
 device: e22 tx #000060: stn=11   radiation_monitor  seq=000004 bytes=13  hex: 80 0B 00 04 2C D0 03 60 05 DC D5 EA A0
 ```
 
-### Hardware — carrier PCB and enclosure
+### Hardware
 
-The transmitter runs on a small carrier PCB (`GEN-LORA-I2C`, rev 2) that joins an
-**ESP32-C3 SuperMini** to an **EBYTE E22-xxxTxxD** DIP LoRa module (SMA antenna),
-adds the decoupling the E22 wants, and breaks out a 4-pin **I2C sensor header**
-(SDA/SCL on GPIO5/GPIO6 with 4.7 kΩ pull-ups) plus a spare-GPIO header. In this
-example the sensors are all simulated, so the I2C header is unused — it is there
-for **expansion**: populate it with a real I2C sensor and the same board becomes
-an actual sensor transmitter rather than a simulated one. The full design lives
-in [`simulator_sensor_lora_esp32/assets/`](simulator_sensor_lora_esp32/assets/):
-
-| File | Contents |
-| ---- | -------- |
-| `gen_lora_i2c-revision-2--design.epro`     | EasyEDA Pro project (schematic + layout source) |
-| `gen_lora_i2c-revision-2--schematic.png`   | Schematic |
-| `gen_lora_i2c-revision-2--pcb-3d.png`      | 3D render of the board |
-| `gen_lora_i2c-revision-2--pcb-2d.pdf`      | 2D fabrication drawing |
-| `gen_lora_i2c-revision-2--pcb-gerber.zip`  | Gerber + drill files for fabrication |
-| `gen_lora_i2c-revision-1--assembled.jpg`   | Photo of an assembled rev 1 board |
-
-<table>
-  <tr>
-    <td width="50%"><img src="simulator_sensor_lora_esp32/assets/gen_lora_i2c-revision-2--pcb-3d.png" alt="GEN-LORA-I2C carrier PCB render" /></td>
-    <td width="50%"><img src="simulator_sensor_lora_esp32/assets/gen_lora_i2c-revision-1--assembled.jpg" alt="Assembled board: ESP32-C3 + EBYTE E22-900T22D" /></td>
-  </tr>
-  <tr>
-    <td align="center"><em>PCB render (GEN-LORA-I2C R02)</em></td>
-    <td align="center"><em>Assembled board (rev 1): EBYTE E22-900T22D + ESP32-C3</em></td>
-  </tr>
-</table>
-
-The photo is a **rev 1** board; the render, schematic, and fabrication files are
-**rev 2**. Rev 2 moves the spare-GPIO breakouts and VCC/GND onto a 3×2 header (H3,
-rev 1 had them as bare board holes) and otherwise just renames the board and tidies
-the layout/routing — electrically the two are the same.
-
-<p align="center">
-  <img src="simulator_sensor_lora_esp32/assets/gen_lora_i2c-revision-2--schematic.png" alt="GEN-LORA-I2C schematic" width="90%" /><br />
-  <em>Schematic: ESP32-C3 SuperMini, E22 module header (H2), I2C sensor header (H1), spare-GPIO header (H3)</em>
-</p>
-
-The E22 is driven over `UART1` using the **AE SDC carrier** pin map, which is the
-default build (`AE_SDC_CARRIER=1`). It deliberately avoids the USB-Serial-JTAG
-pins (GPIO18/19) and the strapping pins (GPIO2/8/9):
-
-| E22 pin | Signal | ESP32-C3 GPIO |
-| ------- | ------ | ------------- |
-| 1       | M0     | GPIO4         |
-| 2       | M1     | GPIO21        |
-| 3       | RXD    | GPIO20 (ESP TX) |
-| 4       | TXD    | GPIO10 (ESP RX) |
-| 5       | AUX    | GPIO7         |
-| 6 / 7   | VCC / GND | 3V3 / GND  |
-
-Building with `AE_SDC_CARRIER=` (empty) selects the original hand-wired bench pin
-map (M0/M1/RXD/TXD/AUX on GPIO5–9) instead. See `main/app.c` and
-`main/CMakeLists.txt`.
-
-The board sits in a 3D-printed **vertical enclosure**
-(`gen_lora_i2c_case.scad`), designed to stand on its short end with the antenna
-pointing up. It prints in two parts — a `top` cup (closed roof carrying the SMA
-pass-through, with a USB-C slot in one side wall) and a `base` foot. The board
-drops into the cup, the SMA bulkhead nut clamps it to the roof, and the cup then
-press-fits onto the base while the board's bottom edge locates in a slot so the
-USB-C cable can't waggle it. The foot is an aperiodic **"hat" einstein-monotile**
-silhouette that widens the footprint so the tall, narrow case won't topple, and a
-side face carries an embossed "AE" logo.
-
-<table>
-  <tr>
-    <td width="50%"><img src="simulator_sensor_lora_esp32/assets/gen_lora_i2c_case_assembly.png" alt="Enclosure assembly render" /></td>
-    <td width="50%"><img src="simulator_sensor_lora_esp32/assets/gen_lora_i2c_case_section.png" alt="Enclosure section showing the internal board pocket" /></td>
-  </tr>
-  <tr>
-    <td align="center"><em>Enclosure (base + press-fit cup, antenna up)</em></td>
-    <td align="center"><em>Section: internal board pocket</em></td>
-  </tr>
-</table>
-
-<p align="center">
-  <img src="simulator_sensor_lora_esp32/assets/gen_lora_i2c_assembled.jpg" alt="Built transmitter: printed enclosure with antenna, USB-C powered from a mains adapter" width="60%" /><br />
-  <em>The finished transmitter — printed enclosure with antenna up and the embossed "ae" logo, USB-C powered from a mains adapter</em>
-</p>
-
-Internal cavity 26 × 16 × 77.5 mm, outer 31 × 21 mm, 2.5 mm walls/roof, ~85 mm
-assembled height; SMA pass-through 6.5 mm, USB-C slot 9.5 × 3.5 mm. Every fit
-dimension (press-fit clearance, SMA and USB-C positions) is a tunable at the top
-of the `.scad` — expect to nudge them after a first test print. Ready-to-slice
-STLs are provided (`gen_lora_i2c_case_top.stl`, `gen_lora_i2c_case_base.stl`); to
-regenerate a single part:
-
-```bash
-cd simulator_sensor_lora_esp32/assets
-openscad -o gen_lora_i2c_case_top.stl  -D 'part="top"'  gen_lora_i2c_case.scad
-openscad -o gen_lora_i2c_case_base.stl -D 'part="base"' gen_lora_i2c_case.scad
-```
+The transmitter runs on the `GEN-LORA-I2C` carrier PCB (ESP32-C3 SuperMini + EBYTE E22 + I2C header).
+The board, its pin map, design files and enclosure are described in
+[`iotdata-platform/boards/README.md`](https://github.com/iotdata-network/iotdata-platform/blob/main/boards/README.md). The firmware's pin map for
+it is `include/iotdata_hardware.h`, selected by `IOTDATA_NODE_CONFIG_CARRIER` in `include/iotdata_config.h`
+(1 = the carrier, the default; 0 = the original hand-wired bench map).
 
 ## gateway_mqtt_lora_linux/ — Linux LoRa-to-MQTT Gateway
 
