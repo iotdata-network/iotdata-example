@@ -3,7 +3,7 @@
 
 #if IOTDATA_NODE_CONFIG_CARRIER
 
-// AE SDC carrier PCB. Avoids USB-Serial-JTAG (GPIO18/19) and the strapping pins (GPIO2/8/9).
+// GEN-LORA-I2C carrier PCB (R01 and R02; see iotdata-platform/boards/README.md). Avoids USB-Serial-JTAG (GPIO18/19) and the strapping pins (GPIO2/8/9).
 #define PIN_E22_M0           GPIO_NUM_4  /* E22 pin (1) */
 #define PIN_E22_M1           GPIO_NUM_21 /* E22 pin (2) */
 #define PIN_E22_RXD          GPIO_NUM_20 /* E22 pin (3) ESP TX -> module RXD */
@@ -11,8 +11,8 @@
 #define PIN_E22_AUX          GPIO_NUM_7  /* E22 pin (5) */
 #define PIN_E22_VCC                      /* E22 pin (6) */
 #define PIN_E22_GND                      /* E22 pin (7) */
-#define PIN_I2C_SDA          GPIO_NUM_5  /* I2C header pin (3) */
-#define PIN_I2C_SCL          GPIO_NUM_6  /* I2C header pin (4) */
+#define PIN_I2C_SDA          GPIO_NUM_5  /* I2C header pin (1) */
+#define PIN_I2C_SCL          GPIO_NUM_6  /* I2C header pin (2) */
 
 #define PIN_DEVICE_UART_TX   PIN_E22_RXD
 #define PIN_DEVICE_UART_RX   PIN_E22_TXD
@@ -23,8 +23,8 @@
 #define PIN_DEVICE_I2C_SDA   PIN_I2C_SDA
 #define PIN_DEVICE_I2C_SCL   PIN_I2C_SCL
 
-#define PIN_BATTERY_ADC      GPIO_NUM_0 /* patch header — divider midpoint (ADC1_CH0) */
-#define PIN_BATTERY_EN       GPIO_NUM_1 /* patch header — divider enable, high = on    */
+#define PIN_BATTERY_ADC      GPIO_NUM_0 /* R02 battery sense -- divider midpoint (ADC1_CH0) */
+#define PIN_BATTERY_EN       GPIO_NUM_1 /* R02 battery sense -- divider enable, high = on  */
 
 #define BATTERY_OFFSET_MV    155  /* this board's V_CE(sat) + divider tolerance */
 #define BATTERY_LIION_MV_MAX 4170 /* what your charger leaves the M35A resting at */
