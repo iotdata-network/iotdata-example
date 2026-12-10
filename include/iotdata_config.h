@@ -24,7 +24,7 @@
 // --- hardware pin-map variant ----------------------------------------------------------------------------------------------
 
 #ifndef IOTDATA_NODE_CONFIG_CARRIER
-#define IOTDATA_NODE_CONFIG_CARRIER 1 /* 1 = AE SDC carrier PCB pin map (default); 0 = original bench wiring */
+#define IOTDATA_NODE_CONFIG_CARRIER 1 /* 1 = GEN-LORA-I2C carrier PCB pin map (default); 0 = original bench wiring */
 #endif
 
 // --- LoRa radio (E22 today; the names are radio-agnostic for the RAK3272/WM1302 ports) -------------------------------------
