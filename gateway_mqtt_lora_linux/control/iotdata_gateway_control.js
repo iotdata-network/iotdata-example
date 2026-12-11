@@ -286,6 +286,14 @@ const COMMANDS = {
     'diag-bbox-disable': { summary: 'disable recording' },
     'diag-bbox-clear': { summary: 'clear recordings' },
     'diag-bbox-dump': { summary: 'dump recordings (to console)' },
+    // RAW BYTES AT THE RADIO -- a measuring instrument, not a feature: no header, no TLV, no
+    // station, so nothing between the command and the module can be blamed for what comes out.
+    // The size is the word (as diag-bbox-enable/disable are), and these two bracket the 119-byte
+    // frame tear. Listed HERE as well as in the C table because `make check` validates only that
+    // REQUEST commands declare what they take -- it does not check that every C vocabulary word
+    // exists on this side, which is how a word can be sendable by one door and not the other.
+    'diag-inject-120': { summary: 'inject 120 raw bytes straight at the radio (frame-size diagnosis)' },
+    'diag-inject-240': { summary: 'inject 240 raw bytes straight at the radio (frame-size diagnosis)' },
 
     // --- the cart -------------------------------------------------------------------------------
     // `diag-cart-enable` AND `diag-cart-disable` WERE HERE and are gone (I.18/I.6, 2026-12-08): the
@@ -346,6 +354,7 @@ const COMMANDS = {
         contents: '<id in hex> [<station>]   station omitted = broadcast, which is the normal case',
     },
     'content-revoke': { summary: 'withdraw an offer: announce it, then destroy the bytes here', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
+    'content-forget': { summary: 'drop an offer from this node and KEEP the bytes -- nothing is announced; works on an offer we merely heard', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
 
     // --- mesh diagnostics: a DIRECTIVE, not a node command --------------------------------------
     'survey': { summary: 'ask the mesh who hears a station, and how well', takes: 'stations', stations: '<station> [<station> ...] or a comma-separated list, with --duration/--batch/--id' },

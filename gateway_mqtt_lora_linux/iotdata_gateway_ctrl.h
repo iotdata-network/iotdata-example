@@ -930,6 +930,22 @@ static bool ctrl_action_diag(const uint8_t action, const uint8_t *const val, con
         PRINTF_INFO("exec: CONTROL - DIAGNOSTICS_DUMP\n");
         ctrl_diag_dump();
         return true;
+    /* RAW BYTES AT THE RADIO, DELIBERATELY BYPASSING EVERYTHING. No header, no TLV, no station: the
+       point of this instrument is that nothing between the command and the module can be blamed for
+       what comes out. The receiving node will not decode it and is not meant to -- what is being
+       measured is the LENGTH that arrives, which its recorder files whatever the bytes say.
+       A FILL PATTERN AND NOT ZEROS, so a torn frame's two halves can be told apart by eye: byte i
+       is (i*7+11), the same pattern the node-side injector uses, so both ends read alike. */
+    case IOTDATA_NODE_ACTION_DIAG_INJECT: {
+        const unsigned want = (vlen >= 1) ? (unsigned)val[0] : 240u;
+        uint8_t raw[256];
+        const unsigned n = (want > sizeof(raw)) ? (unsigned)sizeof(raw) : (want == 0u ? 1u : want);
+        for (unsigned i = 0; i < n; i++)
+            raw[i] = (uint8_t)((i * 7u + 11u) & 0xFFu);
+        const bool sent = (lora_write(raw, (size_t)n) == ESP_OK);
+        PRINTF_INFO("exec: CONTROL - DIAGNOSTICS_INJECT -> %u byte(s) %s (first=%02X last=%02X)\n", n, sent ? "handed to the radio" : "REFUSED by the radio", raw[0], raw[n - 1]);
+        return true;
+    }
 
     default:
         return false; /* not ours: the node layer counts it unknown */

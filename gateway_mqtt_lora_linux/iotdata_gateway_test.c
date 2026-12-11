@@ -182,6 +182,10 @@ static iotdata_node_t t_inode;
 #include "iotdata_node_content_manifest.h"
 #include "iotdata_node_content_ota.h"
 #include "iotdata_node_content_control.h"
+/* AND THE TRANSFER, which the app gets from the platform umbrella but this suite does not: it names
+   the content headers one at a time, so a new one has to be named here too. That asymmetry is what
+   let the gateway BUILD and its unit suite FAIL on the same change. */
+#include "iotdata_node_content_transfer.h"
 #include "iotdata_gateway_node_content.h"
 #include "d_module_filestore_ram.h" /* the suite's content store: RAM, never a directory */
 #include "iotdata_gateway_ctrl.h"

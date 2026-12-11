@@ -532,7 +532,7 @@ bool process_run(process_state_t *st, iotdata_node_state_t *state_store, node_st
             iotdata_node_diagnostics_tick(now_ms);
         // node content
         if (*running)
-            gateway_content_tick(now_ms);
+            gateway_content_tick(now_ms, iotdata_node_station(st->state_node->inode));
 
         // packet processing
         if (*running)

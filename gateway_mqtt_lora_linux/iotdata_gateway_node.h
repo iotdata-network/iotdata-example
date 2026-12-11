@@ -25,6 +25,12 @@ typedef iotdata_node_control_result_t (*node_control_handler_t)(uint8_t subject,
    round -- and the include order IS the dependency DAG. Members point down; an upward edge is a
    callback. See THE HEADER TIERS in iotdata_gateway.c. */
 typedef void (*node_content_handler_t)(const uint8_t *val, uint8_t vlen, uint32_t now_ms);
+/* A CONTENT TLV ON AN UPLINK, which is a different question from the one above and needs one more
+   thing to answer it: WHO SENT IT. A down frame's station field is the target and carries nobody's
+   return address, so the handler above cannot be reused -- a RANGES request is an ordinary uplink
+   (NOTES_CONTENT §10) and the answer goes back to the station we overheard asking. Returns true if
+   it answered, which is counted rather than acted on. */
+typedef bool (*node_content_request_fn)(uint16_t from, const uint8_t *val, uint8_t vlen, uint32_t now_ms);
 /* THE CONTENT INVENTORY, which only the content module can answer: it spans the store and the
    offers, and nothing else can see both. Returns the value length, or -1 for a scope it cannot
    serve. It reads its own clock, as the table callbacks do, because the build seam carries none. */
@@ -66,9 +72,10 @@ typedef struct {
        three reformatted lines in this block. */
     node_room_handler_t room;
     node_control_handler_t control;
-    node_content_handler_t content;        /* NULL on a build with no offers table: the TLV is then counted unknown */
-    node_inventory_fn inventory;           /* and the other direction: what we HAVE, when asked */
-    node_content_status_fn content_status; /* the volume of it, for every STATUS report */
+    node_content_handler_t content;          /* NULL on a build with no offers table: the TLV is then counted unknown */
+    node_content_request_fn content_request; /* and a CONTENT TLV heard on an UPLINK, which may be a request for bytes */
+    node_inventory_fn inventory;             /* and the other direction: what we HAVE, when asked */
+    node_content_status_fn content_status;   /* the volume of it, for every STATUS report */
     /* WHAT WE HAVE ALREADY ACTED ON, including our own originations -- which is what lets a
        gateway act on a BROADCAST at all. See iotdata_node_down.h. */
     iotdata_node_down_acted_t acted;
@@ -732,9 +739,72 @@ static void node_json_content(cJSON *const obj, const uint8_t *const val, const 
             node_json_content_manifest(obj, &m);
         return;
     }
+    if (kind == IOTDATA_CONTENT_RANGES || kind == IOTDATA_CONTENT_CHUNKS) {
+        /* THE TWO SUB-KINDS THAT MOVE BYTES, and what is published is the SHAPE of the transfer
+         * rather than the transfer: which chunks were asked for, which were served, and how many
+         * bytes that is. The DATA is deliberately not here -- it is the bulk this whole design
+         * exists to pace, and putting it on an MQTT topic would both dwarf every other report and
+         * publish an object's contents to anyone reading the bus.
+         *
+         * This is instrumentation and it is the point: a transfer that stalls is a conversation
+         * between two nodes, and without the gateway saying what it HEARD asked and what it SENT
+         * back, the only evidence is two stores disagreeing about what should be in them.
+         *
+         * `tag` is published for both and means something different in each (§5) -- the
+         * requester's attempt, and that attempt echoed -- so `attempt` names it for a reader who
+         * would otherwise have to know which sub-kind they were looking at to interpret it.
+         */
+        cJSON_AddNumberToObject(obj, "content_id", (double)id);
+        cJSON_AddNumberToObject(obj, "attempt", tag);
+        if (kind == IOTDATA_CONTENT_RANGES) {
+            cJSON_AddNumberToObject(obj, "maxframes", iotdata_content_ranges_maxframes(val, vlen));
+            cJSON *const arr = cJSON_AddArrayToObject(obj, "ranges");
+            const size_t n = iotdata_content_ranges_count(vlen);
+            uint32_t chunks = 0;
+            iotdata_content_range_t r;
+            for (size_t i = 0; arr != NULL && i < n; i++) {
+                if (!iotdata_content_ranges_get(val, vlen, i, &r))
+                    break;
+                cJSON *const o = cJSON_CreateObject();
+                if (o == NULL)
+                    break;
+                cJSON_AddNumberToObject(o, "start", r.start);
+                cJSON_AddNumberToObject(o, "count", r.count);
+                cJSON_AddItemToArray(arr, o);
+                chunks += r.count;
+            }
+            /* ASKING FOR NOTHING IS LEGAL -- a requester with a window open and no holes left --
+               so an empty array is an answer and not a parse failure. */
+            cJSON_AddNumberToObject(obj, "chunks", (double)chunks);
+            return;
+        }
+        /* CHUNKS. `whole` says the value ends exactly on a run boundary, which is the one thing a
+           reader cannot see from the runs themselves -- and a false here is the signature of a
+           truncated frame rather than of a responder that served less than was asked. */
+        const bool whole = iotdata_content_chunks_valid(val, vlen);
+        cJSON_AddBoolToObject(obj, "whole", whole);
+        cJSON *const arr = cJSON_AddArrayToObject(obj, "runs");
+        size_t cursor = 0, chunks = 0;
+        uint16_t start = 0;
+        uint8_t count = 0;
+        while (arr != NULL && iotdata_content_chunks_next(val, vlen, &cursor, &start, &count, NULL)) {
+            cJSON *const o = cJSON_CreateObject();
+            if (o == NULL)
+                break;
+            cJSON_AddNumberToObject(o, "start", start);
+            cJSON_AddNumberToObject(o, "count", count);
+            cJSON_AddItemToArray(arr, o);
+            chunks += count;
+        }
+        cJSON_AddNumberToObject(obj, "chunks", (double)chunks);
+        /* BYTES ON THE WIRE, which is chunks x 32 and may overstate the object's last chunk by up
+           to 31: the sender pads a short tail so the walk stays self-delimiting, and the receiver
+           clamps from the manifest (§4). Published as sent, not as clamped, because this report is
+           about the FRAME -- a reader comparing it against airtime wants the padding counted. */
+        cJSON_AddNumberToObject(obj, "bytes", (double)(chunks * (size_t)IOTDATA_CONTENT_CHUNK_BYTES));
+        return;
+    }
     if (kind != IOTDATA_CONTENT_INVENTORY) {
-        /* RANGES and CHUNKS have no builder yet; say what it is and leave the bytes alone rather
-           than half-rendering a format this has not been taught. */
         cJSON_AddNumberToObject(obj, "content_id", (double)id);
         cJSON_AddNumberToObject(obj, "tag", tag);
         return;
@@ -1334,6 +1404,15 @@ static bool node_on_packet(node_state_t *const st, const uint8_t *buf, const siz
                         iotdata_node_partial_t p;
                         const bool paged = iotdata_node_partial_of(&st->_iotdata_dec, i, &p);
                         node_publish_from(st, station, t->type, t->raw, t->length, paged ? &p : NULL);
+                        /* AND IF IT IS SOMEBODY ASKING FOR BYTES, ANSWER IT. Published FIRST and
+                           unconditionally, because what a station asked for is worth seeing on the
+                           bus whether or not we could serve it -- a request nobody answers is the
+                           single most useful line in a stalled transfer's log.
+                           NOT GATED ON BEING ADDRESSED TO US: a request is answered promiscuously
+                           (NOTES_CONTENT §10), so whoever hears it and holds the bytes may answer,
+                           and the uplink we are reading was addressed to nobody in particular. */
+                        if (t->type == IOTDATA_NODE_TLV_CONTENT && st->content_request != NULL)
+                            (void)st->content_request(station, t->raw, t->length, hw_time_ms());
                         ok = true;
                     }
             }
@@ -1426,9 +1505,10 @@ static void node_tick(node_state_t *const st, const uint32_t now_ms) {
 
 /* Where a CONTENT TLV goes. Separate from node_begin() because the offers table is set up after
    it, for the reason gateway_content_attach() gives. */
-__attribute__((unused)) static void node_content_attach(node_state_t *const st, const node_content_handler_t fn, const node_inventory_fn inventory, const node_content_status_fn content_status) {
+__attribute__((unused)) static void node_content_attach(node_state_t *const st, const node_content_handler_t fn, const node_content_request_fn request, const node_inventory_fn inventory, const node_content_status_fn content_status) {
     assert(st);
     st->content = fn;
+    st->content_request = request;
     st->inventory = inventory;
     st->content_status = content_status;
 }

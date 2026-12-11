@@ -21,6 +21,12 @@
 static filestore_linux_t gateway_filestore;
 static iotdata_node_content_t gateway_content;
 static iotdata_node_content_manifests_t gateway_offers;
+/* THE NODE, FOR THE ONE CALLBACK THAT HAS NO ctx TO CARRY IT. The content seam's handlers take no
+   context -- a node is one node, and the module they call into is a singleton for the same reason --
+   so answering a request, which has to put a frame on the down path, needs the node state from
+   somewhere. Set once at attach, exactly as the relay's equivalent is. The ORIGINATE callback does
+   take a ctx and uses it, which is why only this one needs the static. */
+static node_state_t *_gateway_content_node = NULL;
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
@@ -82,6 +88,81 @@ static void gateway_content_on_tlv(const uint8_t *const val, const uint8_t vlen,
         PRINTF_INFO("content: offer %06" PRIx32 " not taken -- %s\n", id, iotdata_node_content_status_name(rc));
 }
 
+/* SOMEBODY ASKED FOR BYTES. A RANGES TLV on an uplink we overheard, answered from our own store
+ * and sent back as an ordinary down frame addressed to whoever asked (NOTES_CONTENT §10).
+ *
+ * THE GATEWAY IS A HOLDER LIKE ANY OTHER HERE, with no special standing: this is the same
+ * `_transfer_answer()` a relay or a sensor would call, reading the same store interface. Nothing in
+ * it knows the node it runs on is the one with the disk.
+ *
+ * WE ANSWER WITHOUT BEING ADDRESSED, and without remembering anybody. If we do not hold the object
+ * the responder builds nothing and we say nothing -- not an error and not a refusal frame, because
+ * another holder may be about to answer and a chorus of "haven't got it" would cost more airtime
+ * than the object (§10).
+ *
+ * THE FRAME IS NOT DISCRIMINATED, and must not be: `again` exists to make a RE-SENT command differ
+ * from its predecessor, and a CHUNKS answer already differs by construction -- it carries the
+ * requester's attempt tag, which the requester moves on every ask (§5). Adding a discriminator
+ * would spend bytes to re-solve a solved problem.
+ */
+/* `now_ms` IS UNUSED, AND THAT IS THE INTERESTING PART rather than an oversight: a responder keeps
+   no state, ages nothing and schedules nothing, so it has no use for a clock. The parameter stays
+   so the seam matches its sibling handler, and this says why it is ignored. */
+static bool gateway_content_request(const uint16_t from, const uint8_t *const val, const uint8_t vlen, __attribute__((unused)) const uint32_t now_ms) {
+    uint8_t kind = 0, tag = 0;
+    uint32_t id = 0u;
+    if (_gateway_content_node == NULL || !iotdata_content_header_decode(val, vlen, &kind, &tag, &id))
+        return false;
+    if (kind != IOTDATA_CONTENT_RANGES)
+        return false;
+
+    /* THE RADIO'S LIMIT AND NOT THE PROTOCOL'S, WHICH IS I.21 EXACTLY. This path ends in
+       node_send_down(), i.e. the air, so what bounds an answer is what the E22 will accept -- not
+       IOTDATA_TLV_VALUE_MAX, which is bigger. Building past the radio's room does not truncate: the
+       encode inside node_send_down FAILS and the frame never flies, so an answer sized from the
+       protocol maximum would be refused every time and the transfer would stall with no error
+       anywhere. It did not show up on the 128-byte rung because a 4-chunk answer is 135 bytes and
+       fits either way; it would have appeared the moment an answer filled a frame. */
+    const size_t air = (_gateway_content_node->room != NULL) ? _gateway_content_node->room() : (size_t)IOTDATA_MAX_PACKET_SIZE;
+    uint8_t out[IOTDATA_TLV_VALUE_MAX];
+    size_t room = iotdata_node_value_room(air, false);
+    if (room > sizeof(out))
+        room = sizeof(out);
+
+    /* MAXFRAMES IS THE REQUESTER'S CEILING AND WE HONOUR IT, but it is a ceiling and not an
+       instruction: the loop stops on whichever comes first of the frames allowed, the bytes we
+       hold, and the radio taking them. A requester that says 15 and asks for one chunk gets one
+       frame, because the store runs out first. */
+    const uint8_t maxframes = iotdata_content_ranges_maxframes(val, vlen);
+    uint32_t skip = 0u, frames = 0u, chunks = 0u;
+    size_t bytes = 0u;
+    bool refused = false;
+    while (frames < (uint32_t)maxframes) {
+        uint32_t served = 0u;
+        const size_t n = iotdata_node_content_transfer_answer_from(&gateway_content, val, vlen, out, room, &served, skip);
+        if (n == 0u)
+            break; /* nothing further to say: the object, or our part of it, is exhausted */
+        if (!node_send_down(_gateway_content_node, out, n, from, IOTDATA_NODE_TLV_CONTENT, false)) {
+            /* THE QUEUE OR THE RADIO SAID NO, which is a reason to stop rather than to retry: the
+               requester re-asks from its own high-water mark once it goes quiet, and that re-ask
+               is cheaper and better-informed than anything we could decide here. */
+            refused = true;
+            break;
+        }
+        skip += served;
+        chunks += served;
+        bytes += n;
+        frames++;
+    }
+    if (frames == 0u) {
+        PRINTF_INFO("content: %04X asked for %06" PRIx32 " and we have none of it -- saying nothing\n", from, id);
+        return false;
+    }
+    PRINTF_INFO("content: %04X asked for %06" PRIx32 " attempt %u -- %" PRIu32 " of %u frame(s), %" PRIu32 " chunk(s), %u byte(s)%s\n", from, id, tag, frames, (unsigned)maxframes, chunks, (unsigned)bytes,
+                refused ? " -- STOPPED, the radio would take no more" : "");
+    return true;
+}
+
 /* HOW AN ADVERTISEMENT GETS OUT, and it is the gateway's own down path rather than anything the
    content module could do for itself: a frame has to be hashed into the hold table and flooded,
    and only this layer has the pool, the radio and the table. node_send_down() already takes an
@@ -131,8 +212,9 @@ static void gateway_content_status(iotdata_node_status_content_t *const out) {
 }
 
 static void gateway_content_attach(node_state_t *const ns) {
+    _gateway_content_node = ns;
     iotdata_node_content_control_offers_init(&gateway_offers, gateway_content_originate, ns);
-    node_content_attach(ns, gateway_content_on_tlv, gateway_content_inventory, gateway_content_status);
+    node_content_attach(ns, gateway_content_on_tlv, gateway_content_request, gateway_content_inventory, gateway_content_status);
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -147,16 +229,47 @@ static void gateway_content_end(void) {
 /* Beside the recorder's tick in the main loop. There is no consumer to tick for yet, so the only
    thing this can resolve today is an insert that was abandoned -- but it is wired now rather than
    when the first consumer lands, because a store whose tick is missing fails by doing nothing. */
-static void gateway_content_tick(const uint32_t now_ms) {
+/* `station` IS A PARAMETER, exactly as it is on gateway_content_begin() above and for the same
+   reason: this module sits below the node in the gateway's include order, so it asks for what it
+   needs rather than reaching up for `s_inode`. The tick needs it because a SETTINGS frame can
+   re-station the gateway at any moment -- see iotdata_node_content_manifests_station_set. */
+static void gateway_content_tick(const uint32_t now_ms, const uint16_t station) {
     const iotdata_node_content_event_t ev = iotdata_node_content_tick(&gateway_content, now_ms);
     if (ev == IOTDATA_NODE_CONTENT_EVENT_REBOOT_REQUIRED)
         PRINTF_WARN("content: a consumer asked for a restart, which this gateway does not do on its own\n");
     /* An offer that has run out stops being offered; the BYTES stay, which is the whole difference
        between expiring and being revoked. Said out loud because an advertiser going quiet is
        something an operator wants to know about rather than discover. */
+    /* THE OFFERS POLICY, RE-APPLIED ON EVERY TICK rather than once at begin(). Five config rows set
+       it (CONTENT_OFFERS_MAX, _ORIGIN_PCT, _EXPIRE_M, _FULL, _DUP) and the point of their being rows is
+       that an operator changes them on a node that is already in the field -- so a policy read only
+       at startup would need a reboot to take effect, which is the thing it was made configurable to
+       avoid. Six bytes and four table lookups a tick, against a NOTIFY hook that a third
+       application could forget to wire; the module clamps what it is given, so this cannot put an
+       impossible policy in place. */
+    const iotdata_node_content_offers_policy_t _pol = {
+        .offers_max = iotdata_node_config_u8(CONTENT_OFFERS_MAX),
+        .origin_pct = iotdata_node_config_u8(CONTENT_OFFERS_ORIGIN_PCT),
+        .expire_m = iotdata_node_config_u16(CONTENT_OFFERS_EXPIRE_M),
+        .full = iotdata_node_config_u16(CONTENT_OFFERS_FULL),
+        .dup = iotdata_node_config_u16(CONTENT_OFFERS_DUP),
+    };
+    iotdata_node_content_manifests_policy_set(&gateway_offers, &_pol);
+    /* AND WHO WE ARE, for the same reason and on the same pass: a SETTINGS frame off the air can
+       re-station this node at any moment, and the offers table holds a COPY of the station that
+       §8's "nothing off the air may touch an offer of ours" is checked against. See
+       iotdata_node_content_manifests_station_set for what a stale one costs. */
+    const int disowned = iotdata_node_content_manifests_station_set(&gateway_offers, &gateway_content, station);
+    if (disowned > 0)
+        PRINTF_WARN("content: re-stationed -- %d offer%s of ours dropped, the bytes kept\n", disowned, (disowned == 1) ? "" : "s");
     const int gone = iotdata_node_content_manifests_tick(&gateway_offers, &gateway_content, now_ms);
     if (gone > 0)
-        PRINTF_INFO("content: %d offer%s expired -- what is held is kept\n", gone, (gone == 1) ? "" : "s");
+    /* "RELEASED" AND NOT "EXPIRED", because the tick has three ways to free a row since the offers
+       policy landed: the offer ran out of its own stated life, the operator's age broom took it, or
+       a narrowed cap trimmed the table down to what it is now allowed to hold. One word that covers
+       all three beats a word that is wrong for two of them; `cont manifests` is where the breakdown
+       is, and it has the counters for it now. */
+        PRINTF_INFO("content: %d offer%s released -- what is held is kept\n", gone, (gone == 1) ? "" : "s");
     /* AND SAYING OUR OWN OFFERS AGAIN, which §3 requires of an advertiser: an advertisement ages
        out of the relays' slot tables and nothing re-delivers it, so a node that joins or reboots
        later would never hear about content sitting right here. */
