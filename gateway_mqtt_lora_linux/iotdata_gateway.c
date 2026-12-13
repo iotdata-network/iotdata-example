@@ -548,6 +548,8 @@ int main(int argc, char *argv[]) {
         return ret;
     gateway_content_begin(hw_time_ms(), iotdata_node_settings_station(&gateway_settings));
     gateway_state_begin(&state->store_state, &(const store_conf_t){ .directory = iotdata_node_config_string(STATE) });
+    /* BEFORE THE LOAD IN gateway_state_restore(), because the store forbids registering after it. */
+    gateway_content_state_begin(&state->store_state.node);
     iotdata_node_init(&state->inode, iotdata_node_settings_station(&gateway_settings), &state->store_state.node, STATE_NODE_TAG);
     iotdata_node_settings_console_attach(&gateway_settings, &state->store_state.node);
     iotdata_node_console_runtime_attach(&state->inode); /* AFTER iotdata_node_init: it is this node's own account */
@@ -602,6 +604,7 @@ int main(int argc, char *argv[]) {
 
     // PROCESS
     gateway_state_restore(&state->store_state);
+    gateway_content_state_restore(&state->inode, hw_time_ms()); /* AFTER the load: the image is only filled by it */
     stat_begin(&state->stat_state, iotdata_node_config_string(MQTT_TOPIC_PREFIX), &state->inode, IOTDATA_GATEWAY_VERSION, &state->lora_config, &s_pool);
     state->process_state.buffer_pool = &s_pool;
     ret = process_run(&state->process_state, &state->store_state.node, &state->node_state, &state->mesh_state, &state->ddup_state, &state->stat_state, &state->ctrl_state, &state->survey_state, &state->trace_state, &state->running)

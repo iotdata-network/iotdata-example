@@ -186,6 +186,12 @@ static iotdata_node_t t_inode;
    the content headers one at a time, so a new one has to be named here too. That asymmetry is what
    let the gateway BUILD and its unit suite FAIL on the same change. */
 #include "iotdata_node_content_transfer.h"
+/* AND THE DELIBERATE-LOSS INSTRUMENT, for the same reason and with the same asymmetry: the app gets
+   it from the platform umbrella, this suite names it. The gateway's content hooks and ctrl.h's
+   `diag-drop` are written against it, so the app compiled and this file did not -- exactly the
+   failure the comment above describes, suffered again on 2026-12-12. It must come BEFORE the two
+   files that use it; the include order in this project IS the dependency graph. */
+#include "iotdata_node_drop.h"
 #include "iotdata_gateway_node_content.h"
 #include "d_module_filestore_ram.h" /* the suite's content store: RAM, never a directory */
 #include "iotdata_gateway_ctrl.h"
@@ -2677,6 +2683,64 @@ static bool test_table_report_json(void) {
  * render without. The retired table is asserted too: its keys must come back as UNKNOWN rather
  * than as whatever took the numbers, because a node that has not been reflashed still sends them.
  */
+/* `diag-drop` OVER THE CONTROL CHANNEL, which is the gateway's door onto the deliberate-loss rules.
+ *
+ * WHY THE GATEWAY HAS A DOOR AT ALL. It is the HOLDER in every transfer the bench runs, and a
+ * holder is half of each failure mode -- an answer never sent, a burst that stops in the middle, an
+ * advertisement that never goes out, a request never heard. All four were unreachable while only
+ * the esp32 nodes could be armed, because the requester's end can only lose an answer it RECEIVED,
+ * which looks the same to the requester and nothing like the same to the holder.
+ *
+ * AND WHY MQTT AND NOT A CONSOLE: this process's console is STDIN (d_console_linux.h), and under a
+ * service manager nobody is typing at it. The control channel is the only door there is.
+ *
+ * WHAT IS ASSERTED HERE IS THE DOOR AND NOT THE GRAMMAR. The words belong to iotdata_node_drop.h
+ * and have their own suite (test_node_drop.c, where the parse lives); a second grammar on this side
+ * is exactly what passing the words through verbatim exists to prevent. So this checks the two
+ * things only this file can: that the dispatch claims `diag-drop` and that both payload shapes
+ * reach the one parser -- plus the one safety property, that nothing is staged for the air.
+ *
+ * THE HOOKS THEMSELVES ARE PROVEN OVER AIR, not here: `gateway_content_request` needs a node, a
+ * radio and a requester to say anything about a burst that stops, and "the holder stopped
+ * mid-answer" is only observable at the far end. That is node.content_transfer_loss's business. */
+static bool test_diag_drop_is_armed_through_the_control_channel(void) {
+    ctrl_state_t st;
+    ctrl_test_state(&st);
+    iotdata_node_drop_clear();
+
+    /* THE LIST FORM, which is what the control tool sends -- it already has the words split, and
+       splitting here as well would be two chances to disagree about a space. */
+    ctrl_test_feed(&st, "{\"cmd\":\"diag-drop\",\"rule\":[\"tx\",\"chunks\",\"1A2B3C\",\"nth\",\"2\"]}");
+    ASSERT(iotdata_node_drop_armed());
+    ASSERT(_iotdata_node_drop_rules[0].dir == IOTDATA_NODE_DROP_TX);
+    ASSERT(_iotdata_node_drop_rules[0].kind == IOTDATA_CONTENT_CHUNKS);
+    ASSERT(_iotdata_node_drop_rules[0].id == 0x1A2B3Cu); /* HEX, as every id a console prints is */
+    ASSERT(_iotdata_node_drop_rules[0].sel == IOTDATA_NODE_DROP_SEL_NTH);
+    ASSERT(_iotdata_node_drop_rules[0].n == 2u);
+    /* AND NOTHING WENT NEAR THE AIR. A drop rule is state inside this process: it names no station
+       and must never become a DOWN frame, which is also why the tool strips `--target`. A staged
+       buffer here would mean the fleet had been sent a command nobody can execute. */
+    ASSERT(!ctrl_staged(&st));
+
+    /* THE STRING FORM, which is what a person with mosquitto_pub sends. Same parser, same rule. */
+    iotdata_node_drop_clear();
+    ctrl_test_feed(&st, "{\"cmd\":\"diag-drop\",\"rule\":\"rx ranges every 3\"}");
+    ASSERT(iotdata_node_drop_armed());
+    ASSERT(_iotdata_node_drop_rules[0].dir == IOTDATA_NODE_DROP_RX);
+    ASSERT(_iotdata_node_drop_rules[0].kind == IOTDATA_CONTENT_RANGES);
+    ASSERT(_iotdata_node_drop_rules[0].sel == IOTDATA_NODE_DROP_SEL_EVERY);
+    ASSERT(_iotdata_node_drop_rules[0].n == 3u);
+    ASSERT(!ctrl_staged(&st));
+
+    /* AND `clear`, which is what every suite's setup AND teardown sends (P.16): an outer timeout
+       that kills a run skips the teardown, so a gateway left quietly discarding content would read
+       as a radio fault on the NEXT run. */
+    ctrl_test_feed(&st, "{\"cmd\":\"diag-drop\",\"rule\":[\"clear\"]}");
+    ASSERT(!iotdata_node_drop_armed());
+    ASSERT(!ctrl_staged(&st));
+    return true;
+}
+
 static bool test_content_volume_json(void) {
     uint8_t kv[128];
     iotdata_kvr_t b;
@@ -4818,6 +4882,7 @@ int main(void) {
     RUN_TEST(table_report_json);
     RUN_TEST(content_volume_json);
     RUN_TEST(content_inventory_json);
+    RUN_TEST(diag_drop_is_armed_through_the_control_channel);
     RUN_TEST(text_values_still_render_as_strings);
     RUN_TEST(version_report_as_the_monitor_sees_it);
     RUN_TEST(control_over_the_air_reaches_the_same_handler);

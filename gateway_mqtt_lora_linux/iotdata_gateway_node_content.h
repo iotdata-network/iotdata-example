@@ -30,6 +30,40 @@ static node_state_t *_gateway_content_node = NULL;
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* THE OFFERS TABLE ACROSS A RESTART. The gateway is the node this was NOT built for -- it has a
+   real filesystem and sidecars for everything it authors -- and it gets the same block anyway, for
+   two reasons. A HEARD offer has no bytes to sit beside here either, so its sidecar cannot hold
+   one; and a mechanism that only one device class uses is a mechanism only one device class tests.
+   See THE WHOLE TABLE, ACROSS A RESTART in iotdata_node_content_manifest.h. */
+static iotdata_node_content_manifests_state_t gateway_offers_image;
+static uint64_t gateway_offers_mark = 0u;
+/* AND HOW MANY ROWS THE LAST WRITE DESCRIBED: a table that SHRANK is written through, one that grew
+   is written behind. The tick says why. */
+static uint8_t gateway_offers_rows = 0u;
+static iotdata_node_state_t *gateway_content_state = NULL;
+static iotdata_node_t *gateway_content_inode = NULL;
+
+/* REGISTERED BEFORE THE LOAD, which on this node means between gateway_state_begin() and
+ * gateway_state_restore() -- the state store forbids registering after its one-shot load, and a
+ * block that missed it keeps its defaults and silently forgets everything. */
+static void gateway_content_state_begin(iotdata_node_state_t *const state) {
+    gateway_content_state = state;
+    if (!iotdata_node_state_insert(state, IOTDATA_NODE_CONTENT_MANIFESTS_STATE_TAG, IOTDATA_NODE_CONTENT_MANIFESTS_STATE_VERSION, &gateway_offers_image, sizeof(gateway_offers_image), NULL))
+        PRINTF_WARN("content: the offers table did not register -- offers will not survive a restart\n");
+}
+
+/* AND RESTORED AFTER IT, once the load has filled the image and the node has a clock to date rows
+ * against. An always-on node's continuous clock starts near zero at every boot, so a stored stamp
+ * reads as being in the future and the rows are dated to now -- which is the honest answer for a
+ * machine with no RTC-held clock across a restart. */
+static void gateway_content_state_restore(iotdata_node_t *const inode, const uint32_t now_ms) {
+    gateway_content_inode = inode;
+    iotdata_node_content_manifests_clock(&gateway_offers, iotdata_node_schedule_clock_ms(inode));
+    const int back = iotdata_node_content_manifests_persist_restore(&gateway_offers, &gateway_offers_image, iotdata_node_schedule_clock_ms(inode), now_ms);
+    if (back > 0)
+        PRINTF_INFO("content: %d offer%s remembered across the restart\n", back, (back == 1) ? "" : "s");
+}
+
 static void gateway_content_begin(const uint32_t now_ms, const uint16_t station) {
     const char *const dir = iotdata_node_config_string(CONTENT_FILE_DIRECTORY);
     const d_filestore_t *const be = filestore_linux_open(&gateway_filestore, dir, iotdata_node_config_u32(CONTENT_FILE_MAX_BYTES));
@@ -76,6 +110,16 @@ static void gateway_content_begin(const uint32_t now_ms, const uint16_t station)
 /* A CONTENT TLV arrived in a frame addressed to us. Only MANIFEST means anything yet: RANGES and
    CHUNKS belong to the transfer, which is not built. */
 static void gateway_content_on_tlv(const uint8_t *const val, const uint8_t vlen, const uint32_t now_ms) {
+    /* DELIBERATE LOSS, FIRST OF ALL AND ABOVE EVERY COUNTER (iotdata_node_drop.h), exactly as the
+       relay's equivalent hook is placed and for the same reason: a rule armed by `diag-drop rx ...`
+       means this value must be treated as if it had never arrived, so nothing below may see it --
+       not the offers table, and not its statistics. Here rather than at the radio because this is
+       where the sub-kind, the tag and the id are already decoded, which is what lets a rule be
+       aimed in protocol terms. */
+    if (iotdata_node_drop_should(IOTDATA_NODE_DROP_RX, val, (size_t)vlen)) {
+        PRINTF_WARN("content: DROPPED an inbound value ON PURPOSE (diag drop) -- %u byte(s)\n", (unsigned)vlen);
+        return;
+    }
     uint8_t kind = 0;
     if (!iotdata_content_header_decode(val, vlen, &kind, NULL, NULL) || kind != IOTDATA_CONTENT_MANIFEST)
         return;
@@ -109,6 +153,15 @@ static void gateway_content_on_tlv(const uint8_t *const val, const uint8_t vlen,
    no state, ages nothing and schedules nothing, so it has no use for a clock. The parameter stays
    so the seam matches its sibling handler, and this says why it is ignored. */
 static bool gateway_content_request(const uint16_t from, const uint8_t *const val, const uint8_t vlen, __attribute__((unused)) const uint32_t now_ms) {
+    /* AND THE SAME INSTRUMENT ON THE HOLDER'S EAR, which loses somebody else's REQUEST before we
+       have read it -- the failure mode where a requester asks into silence and recovery rests
+       entirely on its own quiet clock. It is a DIFFERENT scenario from losing the answer, and until
+       the gateway was hooked it could only be staged at the requester's end, where the ask never
+       reached the radio at all. Both now exist, and a suite can say which it means. */
+    if (iotdata_node_drop_should(IOTDATA_NODE_DROP_RX, val, (size_t)vlen)) {
+        PRINTF_WARN("content: DROPPED an inbound request ON PURPOSE (diag drop) -- %u byte(s), nobody will be answered\n", (unsigned)vlen);
+        return false;
+    }
     uint8_t kind = 0, tag = 0;
     uint32_t id = 0u;
     if (_gateway_content_node == NULL || !iotdata_content_header_decode(val, vlen, &kind, &tag, &id))
@@ -142,6 +195,22 @@ static bool gateway_content_request(const uint16_t from, const uint8_t *const va
         const size_t n = iotdata_node_content_transfer_answer_from(&gateway_content, val, vlen, out, room, &served, skip);
         if (n == 0u)
             break; /* nothing further to say: the object, or our part of it, is exhausted */
+        /* AND THE ONE THE GATEWAY WAS HOOKED FOR: A HOLDER THAT STOPS MID-ANSWER. This is the only
+         * node in the fleet that serves bytes, so until it could be told to drop its own answers
+         * there was no way to stage a burst that begins and does not finish -- the requester's end
+         * can lose an answer it RECEIVED, which looks the same to the requester and not at all the
+         * same to the holder, whose counters say it served frames it never put on the air.
+         *
+         * `break` AND NOT `continue`, deliberately: a run of chunks is sequential and the requester
+         * assembles on its high-water mark, so serving frame 3 after dropping frame 2 would have
+         * the requester discard 3 anyway. Stopping is what a holder whose radio died would do, and
+         * it is the scenario worth staging. The drop is counted against the rule either way, which
+         * is what a suite asserts. */
+        if (iotdata_node_drop_should(IOTDATA_NODE_DROP_TX, out, n)) {
+            PRINTF_WARN("content: DROPPED our own answer to %04X for %06" PRIx32 " ON PURPOSE (diag drop) -- %u byte(s) never reached the radio, and the burst stops here\n", from, id, (unsigned)n);
+            refused = true;
+            break;
+        }
         if (!node_send_down(_gateway_content_node, out, n, from, IOTDATA_NODE_TLV_CONTENT, false)) {
             /* THE QUEUE OR THE RADIO SAID NO, which is a reason to stop rather than to retry: the
                requester re-asks from its own high-water mark once it goes quiet, and that re-ask
@@ -171,6 +240,15 @@ static bool gateway_content_originate(void *const ctx, const uint16_t audience, 
     node_state_t *const ns = (node_state_t *)ctx;
     if (ns == NULL || len == 0u)
         return false;
+    /* AN OFFER THAT NEVER GOES OUT, which is the fourth door and the one that tests the far end's
+       patience rather than its recovery: a node that never hears the manifest cannot fetch, and the
+       re-origination cadence is what is supposed to rescue it. Counted against the rule like any
+       other drop, and reported as a failed origination so the offers table's `told` does not claim
+       an airing that did not happen. */
+    if (iotdata_node_drop_should(IOTDATA_NODE_DROP_TX, tlv, len)) {
+        PRINTF_WARN("content: DROPPED our own advertisement to %04X ON PURPOSE (diag drop) -- %u byte(s) never reached the radio\n", audience, (unsigned)len);
+        return false;
+    }
     /* A NEW CAMPAIGN CLEARS WHAT EVERY STATION WAS TOLD, and this is where the two halves of the
      * cap meet. The offers table caps how many times the CADENCE states an offer; the hold table
      * caps how many times each STATION is handed one. Both are released by the same event -- an
@@ -235,6 +313,20 @@ static void gateway_content_end(void) {
    re-station the gateway at any moment -- see iotdata_node_content_manifests_station_set. */
 static void gateway_content_tick(const uint32_t now_ms, const uint16_t station) {
     const iotdata_node_content_event_t ev = iotdata_node_content_tick(&gateway_content, now_ms);
+    /* WHAT THE STORE DECIDED, SAID OUT LOUD -- the same line the relay and the sensor template print
+       now, for the reason written up at iotdata_node_content_event_name(): this return value was
+       read for REBOOT_REQUIRED and nothing else, so an insert destroyed at commit said nothing
+       anywhere. A gateway takes bytes by cable and by MQTT as well as off the air, and it is the one
+       node whose store an operator is most likely to be watching. */
+    if (ev != IOTDATA_NODE_CONTENT_EVENT_NONE && ev != IOTDATA_NODE_CONTENT_EVENT_REBOOT_REQUIRED) {
+        uint32_t _ev_id = 0u, _ev_have = 0u, _ev_want = 0u;
+        iotdata_node_content_insert_progress(&gateway_content, &_ev_id, &_ev_have, &_ev_want);
+        if (ev == IOTDATA_NODE_CONTENT_EVENT_INSERT_FAILED)
+            PRINTF_WARN("content: %06" PRIx32 " %s -- %s, at %" PRIu32 " of %" PRIu32 " byte(s), and the scratch is gone\n", _ev_id, iotdata_node_content_event_name(ev),
+                        iotdata_node_content_status_name(iotdata_node_content_insert_why(&gateway_content)), _ev_have, _ev_want);
+        else
+            PRINTF_INFO("content: %06" PRIx32 " %s (%" PRIu32 " byte(s))\n", _ev_id, iotdata_node_content_event_name(ev), _ev_want);
+    }
     if (ev == IOTDATA_NODE_CONTENT_EVENT_REBOOT_REQUIRED)
         PRINTF_WARN("content: a consumer asked for a restart, which this gateway does not do on its own\n");
     /* An offer that has run out stops being offered; the BYTES stay, which is the whole difference
@@ -262,7 +354,25 @@ static void gateway_content_tick(const uint32_t now_ms, const uint16_t station) 
     const int disowned = iotdata_node_content_manifests_station_set(&gateway_offers, &gateway_content, station);
     if (disowned > 0)
         PRINTF_WARN("content: re-stationed -- %d offer%s of ours dropped, the bytes kept\n", disowned, (disowned == 1) ? "" : "s");
+    iotdata_node_content_manifests_clock(&gateway_offers, iotdata_node_schedule_clock_ms(gateway_content_inode));
     const int gone = iotdata_node_content_manifests_tick(&gateway_offers, &gateway_content, now_ms);
+    /* AND IF THE TABLE MOVED, SAY SO ONCE. This node's state is written on a deferred tick, so the
+       change check is what keeps an unchanged table from costing a write a minute -- see the
+       sensor's comment for the other half of that choice.
+       AND A WITHDRAWAL IS WRITE-THROUGH, for the reasons relay_node_content.h sets out at length:
+       a lost gain is re-stated by its advertiser, a lost withdrawal comes back offering something
+       this node has decided to stop offering. It matters less here than on the relay, because our
+       durable record for an offer OF OURS is the sidecar beside the bytes and that is written on
+       the spot -- the gateway half of that test is what passed while the relay's failed. It still
+       matters for the rows we merely HEARD, which have no sidecar and live only in this block. */
+    if (gateway_content_state != NULL && iotdata_node_content_manifests_persist_sync(&gateway_offers, &gateway_offers_image, &gateway_offers_mark)) {
+        const uint8_t rows = iotdata_node_content_manifests_count(&gateway_offers);
+        if (gone > 0 || rows < gateway_offers_rows)
+            (void)iotdata_node_state_flush(gateway_content_state);
+        else
+            iotdata_node_state_touch(gateway_content_state);
+        gateway_offers_rows = rows;
+    }
     if (gone > 0)
     /* "RELEASED" AND NOT "EXPIRED", because the tick has three ways to free a row since the offers
        policy landed: the offer ran out of its own stated life, the operator's age broom took it, or

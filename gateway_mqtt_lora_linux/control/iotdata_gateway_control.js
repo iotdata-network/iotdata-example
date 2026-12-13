@@ -355,6 +355,29 @@ const COMMANDS = {
     },
     'content-revoke': { summary: 'withdraw an offer: announce it, then destroy the bytes here', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
     'content-forget': { summary: 'drop an offer from this node and KEEP the bytes -- nothing is announced; works on an offer we merely heard', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
+    /* THE ONLY WAY TO START A TRANSFER ON A NODE THAT SLEEPS. A relay can be told at its console;
+       a sensor's console is polled at boot and in-window only, and reaching it resets the node --
+       which discards the heard offer the fetch would name. Refused with a reason on a node that
+       does not fetch, rather than going unknown. */
+    'content-fetch': { summary: 'tell a node to start fetching content it has been OFFERED (it refuses an id nobody has described to it)', takes: 'content', contents: '<id in hex>   e.g. 1a2b3c' },
+
+    // --- deliberate loss: THIS gateway's own state, not a node command --------------------------
+    /* THE WORDS ARE THE NODE LAYER'S AND THIS TOOL DOES NOT PARSE THEM, which is the point of
+       passing them through as a list: iotdata_node_drop.h owns the grammar, and a relay's console
+       and this command therefore cannot drift. A second grammar here would not fail to build -- it
+       would quietly mean something slightly different depending on which node you armed.
+       IT IS NOT ADDRESSED TO ANYBODY. A drop rule is state inside the gateway process; it never
+       becomes a DOWN frame, so `--target` is dropped exactly as `survey` drops it. To arm a rule on
+       a RELAY, type `diag drop ...` at that relay's console. */
+    'diag-drop': {
+        summary: "discard CONTENT on purpose at THIS gateway, to test the recovery (not persisted -- a restart ends it)",
+        takes: 'words',
+        words:
+            '<rx|tx|txrx> <manifest|ranges|chunks|inventory|any> [<id in hex>] [chunk <n>] [first|nth|every <n>]\n' +
+            '                        clear                 forget every rule\n' +
+            '                        (no words)            show what is armed and what each rule has actually DROPPED\n' +
+            '                        e.g. diag-drop tx chunks 1a2b3c nth 2   lose the second answer frame of a burst',
+    },
 
     // --- mesh diagnostics: a DIRECTIVE, not a node command --------------------------------------
     'survey': { summary: 'ask the mesh who hears a station, and how well', takes: 'stations', stations: '<station> [<station> ...] or a comma-separated list, with --duration/--batch/--id' },
@@ -653,6 +676,12 @@ function buildRequest(name, args) {
         req.duration = opts.duration;
         req.batch = opts.batch;
         if (opts.id !== null) req.id = opts.id;
+    } else if (spec.takes === 'words') {
+        /* PASSED THROUGH VERBATIM, as a list, because the gateway's node layer is what knows the
+           grammar -- and because splitting here and joining there is two chances to disagree about
+           a space. No target: the rule is the gateway's own state (see the table entry). */
+        delete req.target;
+        req.rule = args;
     } else if (spec.takes === 'id') {
         delete req.target;
         const word = (args[0] ?? 'all').toLowerCase();
@@ -698,6 +727,7 @@ function usage() {
         if (c.takes === 'stations') display.log(`  ${pad}   takes ${c.stations}`);
         if (c.takes === 'id') display.log(`  ${pad}   takes ${c.ids}`);
         if (c.takes === 'content') display.log(`  ${pad}   takes ${c.contents}`);
+        if (c.takes === 'words') display.log(`  ${pad}   takes ${c.words}`);
         if (c.actions) display.log(`  ${pad}   action: ${c.actions}`);
         if (c.scopes) display.log(`  ${pad}   scope: ${c.scopes}`);
         if (c.keys) display.log(`  ${pad}   keys: ${c.keys}`);

@@ -262,6 +262,76 @@ static void ctrl_diag_dump(void) {
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* `diag-drop` -- THE DELIBERATE-LOSS RULES (iotdata_node_drop.h) AT THE GATEWAY'S OWN DOOR.
+ *
+ * WHY THE GATEWAY NEEDED ONE AT ALL. It is the HOLDER in every transfer the bench runs, and a
+ * holder is half of each failure mode: an answer that is never sent, a burst that stops in the
+ * middle, an advertisement that never goes out, a request that is never heard. Every one of those
+ * was unreachable while only the esp32 nodes could be armed -- the requester's end can lose an
+ * answer it RECEIVED, which looks the same to the requester and nothing like the same to the
+ * holder, whose counters then claim frames it never put on the air.
+ *
+ * AND WHY THROUGH MQTT RATHER THAN A CONSOLE, which is the whole reason this function exists
+ * instead of a line in s_gateway_cons: the gateway's console is STDIN (d_console_linux.h), and
+ * under a service manager nobody is typing at it -- `console_line_read` simply never has a byte.
+ * The control channel is this process's only door, so that is where the verb goes. The relay's is
+ * `diag drop` at its console because that is the relay's only door; the words are identical
+ * because they are the same words -- see THE VOCABULARY, ONCE, FOR EVERY DOOR in
+ * iotdata_node_drop.h. Nothing here parses anything.
+ *
+ * ONE RESPONSE PER LINE, following diag-dump rather than the single-text commands: four armed rules
+ * do not fit in _buffer_resp, and a reply that silently truncated the rule a suite is about to
+ * assert on would be the worst possible failure for an instrument whose entire job is to be
+ * checkable. */
+static void _ctrl_diag_drop_say(const char *const line) {
+    ctrl_respond_diag_source(g_ctrl, "drop", "diag-drop", line);
+}
+
+/* WORDS, NOT A RULE STRUCT, on the wire between the tool and here. A JSON object with a field per
+   rule attribute would be a second grammar to keep in step with the console's -- and the drift
+   would not show up as a build failure but as a rule that means something slightly different
+   depending on which node it was armed on. So the payload carries the operator's words and this
+   does nothing but hand them over.
+ *
+ * EITHER AN ARRAY OR ONE STRING, because both have a real caller: the control tool sends an array
+   (it already has the words split), and a person with mosquitto_pub sends a string. */
+#define CTRL_DROP_WORDS_MAX 12
+#define CTRL_DROP_WORD_MAX  24
+
+static void ctrl_diag_drop(const cJSON *const root) {
+    char words[CTRL_DROP_WORDS_MAX][CTRL_DROP_WORD_MAX];
+    char *argv[CTRL_DROP_WORDS_MAX];
+    int argc = 0;
+    const cJSON *const jr = cJSON_GetObjectItem(root, "rule");
+    if (cJSON_IsArray(jr)) {
+        const cJSON *e = NULL;
+        cJSON_ArrayForEach(e, jr) {
+            if (argc >= CTRL_DROP_WORDS_MAX)
+                break;
+            if (cJSON_IsString(e) && e->valuestring) {
+                (void)snprintf(words[argc], sizeof(words[0]), "%s", e->valuestring);
+                argv[argc] = words[argc];
+                argc++;
+            }
+        }
+    } else if (cJSON_IsString(jr) && jr->valuestring) {
+        /* SPLIT ON OUR OWN COPY, since strtok writes into what it is given and the cJSON string is
+           the parsed document's. */
+        char buf[CTRL_DROP_WORDS_MAX * CTRL_DROP_WORD_MAX];
+        (void)snprintf(buf, sizeof(buf), "%s", jr->valuestring);
+        for (char *w = strtok(buf, " \t"); w != NULL && argc < CTRL_DROP_WORDS_MAX; w = strtok(NULL, " \t")) {
+            (void)snprintf(words[argc], sizeof(words[0]), "%s", w);
+            argv[argc] = words[argc];
+            argc++;
+        }
+    }
+    /* NO WORDS IS NOT AN ERROR: it is the question "what is armed, and what has it done", which is
+       the half of this verb a suite reads rather than writes. */
+    iotdata_node_drop_command(argc, argv, _ctrl_diag_drop_say);
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------
+
 /* A CONFIG WRITE, built from JSON into the [id|type][value] record stream the node expects.
  *
  * NUMERIC AND EXPLICITLY TYPED, both on purpose. The gateway does not resolve names: an id is what
@@ -563,6 +633,10 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
            targeting and queueing and none of its vocabulary. */
         const bool is_control_send = (strcmp(cmd, "ctrl-send") == 0);
         const bool is_trace = (strcmp(cmd, "trace") == 0);
+        /* AND THE DELIBERATE-LOSS RULES, which are this node's own state and go nowhere: a drop
+           rule is not addressed to a station and never becomes a DOWN frame, so like `survey` it
+           shares this channel only because it is the operator's one way in. */
+        const bool is_diag_drop = (strcmp(cmd, "diag-drop") == 0);
         /* "I KNOW THIS IS A REPEAT AND I MEAN IT." An operator re-sending a command that seemed not
            to arrive is sending bytes every dedup table between here and the node has already seen,
            and each will throw it -- for thirty seconds where we reach the node directly, for a DAY
@@ -575,7 +649,9 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
          * surprise. A survey is the exception by construction -- it is not a down frame at all. */
         const cJSON *const ja = cJSON_GetObjectItem(root, "again");
         const bool again = cJSON_IsTrue(ja);
-        if (is_trace) {
+        if (is_diag_drop) {
+            ctrl_diag_drop(root);
+        } else if (is_trace) {
             /* leg defaults to UP, which is the common question ("how does this node reach me") and
                the one that needs no answer frame: the record ends here and is published. DOWN ends
                at the subject instead, so it defaults to asking for an answer -- without one the
