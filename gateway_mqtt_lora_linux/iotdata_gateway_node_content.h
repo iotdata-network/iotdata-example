@@ -224,8 +224,28 @@ static bool gateway_content_request(const uint16_t from, const uint8_t *const va
         frames++;
     }
     if (frames == 0u) {
-        PRINTF_INFO("content: %04X asked for %06" PRIx32 " and we have none of it -- saying nothing\n", from, id);
-        return false;
+        /* WE HAVE NOTHING FOR THIS ASK, AND WE SAY SO -- I.56. An empty CHUNKS value, four bytes,
+         * carrying the ask's own tag: legal since the protocol was written, already handled by
+         * every requester, and the one answer that lets a station tell "nobody has it" from "my
+         * radio is dead". Until this line the gateway said nothing, and nothing is what a requester
+         * cannot distinguish from loss -- so it waited out `stall_s`, five minutes, holding its only
+         * insert slot for an object that was not coming.
+         *
+         * THE GATEWAY IS ALWAYS THE END OF THE CHAIN, which is what entitles it to NAK: it has
+         * nowhere to forward an ask to. A caching relay will have to decide per ask, because a relay
+         * that forwards has deferred rather than declined.
+         *
+         * IT IS A TURN AND NOT A VERDICT: the requester counts NAKs against a budget and gives up
+         * only when the budget is spent, so a store that was briefly unable to open a file is asked
+         * again a round trip later. */
+        uint8_t nak[IOTDATA_CONTENT_CHUNKS_SIZE];
+        const size_t nlen = iotdata_node_content_transfer_nak(val, vlen, nak, sizeof(nak));
+        if (nlen == 0u || !node_send_down(_gateway_content_node, nak, nlen, from, IOTDATA_NODE_TLV_CONTENT, false)) {
+            PRINTF_INFO("content: %04X asked for %06" PRIx32 " and we have none of it -- and the refusal would not go out\n", from, id);
+            return false;
+        }
+        PRINTF_INFO("content: %04X asked for %06" PRIx32 " and we have none of it -- refused, in %u byte(s)\n", from, id, (unsigned)nlen);
+        return true;
     }
     PRINTF_INFO("content: %04X asked for %06" PRIx32 " attempt %u -- %" PRIu32 " of %u frame(s), %" PRIu32 " chunk(s), %u byte(s)%s\n", from, id, tag, frames, (unsigned)maxframes, chunks, (unsigned)bytes,
                 refused ? " -- STOPPED, the radio would take no more" : "");
