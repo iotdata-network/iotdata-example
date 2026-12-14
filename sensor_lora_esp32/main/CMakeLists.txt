@@ -12,6 +12,16 @@ if(NO_BATTERY_PROBE)
         message(WARNING "app: NO_BATTERY_PROBE -- battery hardware will not be probed for")
     endif()
 endif()
+# TRACE FROM BOOT. The Makefile passes this as an idf.py -D, which makes it a CMAKE CACHE ENTRY and
+# nothing more: a cache entry no CMakeLists reads is set, visible in CMakeCache.txt, and reaches no
+# compiler. That is how this one was first written, and the firmware built clean and traced nothing.
+# Every bench knob needs BOTH halves -- the Makefile's -D and a forward to a compile definition here.
+if(TRACE_FROM_BOOT)
+    list(APPEND bench_defs "IOTDATA_NODE_TRACE_DEFAULT=1")
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        message(WARNING "app: TRACE_FROM_BOOT -- every frame is traced to the console, DO NOT SHIP")
+    endif()
+endif()
 
 idf_component_register(
     SRCS "app.c"

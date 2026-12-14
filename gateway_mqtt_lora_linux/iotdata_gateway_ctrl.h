@@ -332,6 +332,104 @@ static void ctrl_diag_drop(const cJSON *const root) {
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
 
+/* `diag-trace` -- THE DECODED FRAME TRACE (iotdata_node_trace.h) AT THE GATEWAY'S OWN DOOR.
+ *
+ * AND IT IS `diag-trace` AND NOT `trace` BECAUSE THAT NAME IS TAKEN, by the mesh PATH trace a few
+ * hundred lines above -- a different feature answering a different question ("which hops did a
+ * record take") and already on this channel. Two verbs called `trace` on one door would be the
+ * vocabulary drift this tree keeps paying for, so the frame trace wears the `diag-` prefix that
+ * `diag-drop` established: these are the node's own diagnostic state, never a frame addressed to a
+ * station. The relay's console has no such clash, so there it is plain `diag trace`.
+ *
+ * ON/OFF ONLY. The console's version reports when given no argument and so does this, because the
+ * question "is it on, and is it seeing anything" is the one a suite asks. */
+static void _ctrl_diag_trace_say(const char *const line) {
+    ctrl_respond_diag_source(g_ctrl, "trace", "diag-trace", line);
+}
+
+/* WORDS, NOT A BOOLEAN, for the reason `diag-drop` spells out above: the console says
+ * `diag trace on` and this door must say the same thing, or the two drift into meaning slightly
+ * different things on different nodes. The first draft of this took `{"enabled": true}` -- a second
+ * grammar, invented here, for a verb whose grammar already existed.
+ *
+ * THE FIELD IS `rule` because that is the control tool's generic words channel, named after its
+ * first user rather than its purpose. Renaming it would break `diag-drop` for no gain; what matters
+ * is that one list of words leaves the operator and no one re-interprets it on the way. */
+static void ctrl_diag_trace(const cJSON *const root) {
+    const cJSON *const jr = cJSON_GetObjectItem(root, "rule");
+    const cJSON *first = NULL;
+    if (cJSON_IsArray(jr))
+        first = cJSON_GetArrayItem(jr, 0);
+    else if (cJSON_IsString(jr))
+        first = jr;
+    if (cJSON_IsString(first) && first->valuestring) {
+        if (!strcmp(first->valuestring, "on"))
+            iotdata_node_trace_set(true);
+        else if (!strcmp(first->valuestring, "off"))
+            iotdata_node_trace_set(false);
+    }
+    char buf[80];
+    (void)snprintf(buf, sizeof(buf), "trace: %s, %" PRIu32 " line(s) so far -- lines go to this gateway's journal", iotdata_node_trace_enabled() ? "ON" : "off", iotdata_node_trace_lines());
+    _ctrl_diag_trace_say(buf);
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------
+
+/* `diag-send` -- THE BURST SENDER AT THE GATEWAY'S OWN DOOR, so the one node that hears everything
+ * can also be measured as a TRANSMITTER. Same `diag-` prefix and same reasoning as `diag-trace`.
+ *
+ * ONE GRAMMAR, AND THAT IS THE WHOLE DESIGN OF THIS FUNCTION. The words are not parsed here: they
+ * are handed to iotdata_node_diagnostics_send(), the same parser the relay's console calls, with the
+ * module's emit sink REDIRECTED for the duration so its lines come back as this door's response.
+ * `diag-drop` solved this by taking a say callback; the diagnostics module already had a settable
+ * emitter that returns the previous one, so the seam existed and did not need widening.
+ *
+ * WHY IT MATTERS MORE THAN TIDINESS: a second parser here would be a second definition of
+ * `frame <to|all> <bytes> [count] [gap_ms]`, and the control vocabulary has already rotted once on
+ * exactly that (control/Makefile's `make check` exists because of it). A burst asked for over MQTT
+ * and the same burst asked for over a console must mean the same thing, or a suite that measures one
+ * and asserts about the other is measuring nothing. */
+static void _ctrl_diag_send_say(const char *const line) {
+    ctrl_respond_diag_source(g_ctrl, "send", "diag-send", line);
+}
+
+static void ctrl_diag_send(const cJSON *const root) {
+    /* argv[0]/argv[1] ARE SYNTHESISED because the module's parser is a console parser: it expects
+       the verb and subject it was called with, and reads a bare `diag send` (argc == 2) as "report".
+       So an empty rule list here reports, exactly as typing `diag send` at a console does. */
+    char *argv[8];
+    char words[6][40];
+    /* MUTABLE ARRAYS AND NOT CASTS FROM LITERALS. The parser takes `char **` because a console's
+       argv is mutable by convention, and `(char *)"diag"` casts away const -- which the gateway
+       build rejects outright, correctly: nothing here may hand a parser memory it must not write. */
+    char verb[] = "diag";
+    char subject[] = "send";
+    int argc = 2;
+    argv[0] = verb;
+    argv[1] = subject;
+    const cJSON *const jr = cJSON_GetObjectItem(root, "rule");
+    if (cJSON_IsArray(jr)) {
+        const int n = cJSON_GetArraySize(jr);
+        for (int i = 0; i < n && argc < (int)(sizeof(argv) / sizeof(argv[0])); i++) {
+            const cJSON *const w = cJSON_GetArrayItem(jr, i);
+            if (!cJSON_IsString(w) || w->valuestring == NULL)
+                continue;
+            (void)snprintf(words[argc - 2], sizeof(words[0]), "%s", w->valuestring);
+            argv[argc] = words[argc - 2];
+            argc++;
+        }
+    } else if (cJSON_IsString(jr) && jr->valuestring != NULL) {
+        (void)snprintf(words[0], sizeof(words[0]), "%s", jr->valuestring);
+        argv[2] = words[0];
+        argc = 3;
+    }
+    const iotdata_node_diagnostics_emit_fn was = iotdata_node_diagnostics_emit_set(_ctrl_diag_send_say);
+    iotdata_node_diagnostics_send(argc, argv, (uint32_t)hw_time_ms());
+    (void)iotdata_node_diagnostics_emit_set(was);
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------
+
 /* A CONFIG WRITE, built from JSON into the [id|type][value] record stream the node expects.
  *
  * NUMERIC AND EXPLICITLY TYPED, both on purpose. The gateway does not resolve names: an id is what
@@ -637,6 +735,11 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
            rule is not addressed to a station and never becomes a DOWN frame, so like `survey` it
            shares this channel only because it is the operator's one way in. */
         const bool is_diag_drop = (strcmp(cmd, "diag-drop") == 0);
+        /* AND THE FRAME TRACE, the same kind of thing: local state, no station, no down frame. */
+        const bool is_diag_trace = (strcmp(cmd, "diag-trace") == 0);
+        /* AND THE BURST SENDER, local state again -- the frames it emits are built by the
+           diagnostics module and are not this command becoming a down frame. */
+        const bool is_diag_send = (strcmp(cmd, "diag-send") == 0);
         /* "I KNOW THIS IS A REPEAT AND I MEAN IT." An operator re-sending a command that seemed not
            to arrive is sending bytes every dedup table between here and the node has already seen,
            and each will throw it -- for thirty seconds where we reach the node directly, for a DAY
@@ -651,6 +754,10 @@ static void ctrl_from_message(void *const ctx, const char *const topic __attribu
         const bool again = cJSON_IsTrue(ja);
         if (is_diag_drop) {
             ctrl_diag_drop(root);
+        } else if (is_diag_trace) {
+            ctrl_diag_trace(root);
+        } else if (is_diag_send) {
+            ctrl_diag_send(root);
         } else if (is_trace) {
             /* leg defaults to UP, which is the common question ("how does this node reach me") and
                the one that needs no answer frame: the record ends here and is published. DOWN ends

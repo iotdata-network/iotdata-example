@@ -379,6 +379,36 @@ const COMMANDS = {
             '                        e.g. diag-drop tx chunks 1a2b3c nth 2   lose the second answer frame of a burst',
     },
 
+    /* THE DECODED FRAME TRACE at this gateway. `diag-trace` and not `trace`: that word is taken by
+       the mesh PATH trace below, a different feature answering a different question, and two verbs
+       of one name on one door is the drift this table exists to prevent. Words, like diag-drop, so
+       the relay's console `diag trace on` and this say the same thing. Not addressed to anybody:
+       it is this process's own state and never becomes a DOWN frame. */
+    'diag-trace': {
+        summary: 'one decoded line per frame, in THIS gateway\'s journal (not persisted -- a restart ends it)',
+        takes: 'words',
+        words:
+            'on | off              start or stop tracing\n' +
+            '                        (no words)            report whether it is on, and how many lines it has written',
+    },
+
+    /* THE BURST SENDER at this gateway, so the node that hears everything can be measured as a
+       transmitter too. Same `diag-` prefix and same reasoning as diag-trace, and words again --
+       the gateway hands these straight to the SAME parser the relay's console uses, so a burst
+       asked for here and a burst typed at a console are one grammar and not two.
+       `frame` ADDRESSES A RECEIVER, `all` broadcasts, and a bare size is the RAW form that puts
+       bytes on the air with no iotdata header -- the one that tests the driver rather than the
+       codec. A burst is RAM-only and a restart ends it, like the trace. */
+    'diag-send': {
+        summary: 'transmit probe frames from THIS gateway, to measure the radio rather than the app',
+        takes: 'words',
+        words:
+            'frame <to|all> <bytes> [count] [gap_ms]   iotdata frames, encoded and decodable\n' +
+            '                        <bytes> [count] [gap_ms]                  raw bytes, no header -- driver only\n' +
+            '                        stop                                      abandon a burst in flight\n' +
+            '                        (no words)                                report the burst\'s state',
+    },
+
     // --- mesh diagnostics: a DIRECTIVE, not a node command --------------------------------------
     'survey': { summary: 'ask the mesh who hears a station, and how well', takes: 'stations', stations: '<station> [<station> ...] or a comma-separated list, with --duration/--batch/--id' },
     'survey-cancel': { summary: 'retire a survey directive (or every one)', takes: 'id', ids: '<id in hex> | all   (default: all)' },

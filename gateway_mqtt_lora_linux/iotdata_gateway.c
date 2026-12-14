@@ -172,6 +172,11 @@ __attribute__((format(printf, 3, 4))) static void _log_write(FILE *const to, con
 static bool lora_packet_write(const uint8_t *const packet, const int length) {
     return length > 0 && lora_write(packet, (size_t)length) == ESP_OK;
 }
+/* THE DIAGNOSTICS MODULE'S TRANSMITTER, registered in gateway_blackbox_begin() below. Here because
+   it is the radio seam's own business and belongs beside the write it wraps. */
+static bool gateway_diag_inject(const uint8_t *const raw, const size_t len) {
+    return lora_packet_write(raw, (int)len);
+}
 #include "d_console_linux.h"
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
@@ -253,6 +258,15 @@ static void gateway_platform_print(const platform_log_level_t level, const char 
         PRINTF_INFO("%s: %s\n", what, detail);
 }
 
+/* WHERE A DECODED TRACE LINE GOES on this class (`diag trace`, iotdata_node_trace.h). The gateway
+   has no console to type that at, so the switch reaches it over its ctrl channel like every other
+   gateway diagnostic -- but the SINK is the journal, which is the right place: it is the one node
+   whose log is already the bench's reference timeline, and a trace there can be read against a
+   relay's or a sensor's by wall clock without anybody aligning anything by hand. */
+static void gateway_trace_emit(const char *const line) {
+    PRINTF_INFO("%s\n", line);
+}
+
 /* WHAT A GATEWAY CAN DO. Through the caps hook since 2026-11-27, which is the gateway joining the
    shared boot steps it was excluded from -- see iotdata_node_platform.h. */
 static void gateway_platform_caps(iotdata_node_version_caps_t *const caps) {
@@ -283,6 +297,19 @@ static void gateway_blackbox_begin(void) {
         PRINTF_ERROR("blackbox: enabled but cannot write '%s' (%s) -- nothing will be recorded\n", dir, strerror(err));
     else
         PRINTF_WARN("blackbox: disabled, and '%s' cannot be written (%s) -- nothing would be recorded\n", dir, strerror(err));
+    /* AND THE TRACE'S SINK, set here because the trace rides the recorder's frame hooks -- and set
+       whatever the recorder's own fate above, since a trace is a live read and does not need a
+       store. */
+    iotdata_node_trace_emitter(gateway_trace_emit);
+    /* AND THE TRANSMITTER THE DIAGNOSTICS MODULE SENDS THROUGH, which until 2026-12-14 this node
+       never registered -- so the gateway, alone of the five classes, could HEAR everything and SAY
+       nothing. `diag send` answered "this node registered no transmitter" and the radio-layer matrix
+       had a permanently empty row.
+       THE ADAPTER EXISTS ONLY FOR THE SIGNATURE: the module hands (raw, size_t) and the driver seam
+       takes (packet, int). Nothing else belongs in it -- in particular not a size check, because
+       refusing oversize frames is the DRIVER's answer to give and a burst that wants to find the
+       ceiling has to be able to ask for too much. */
+    iotdata_node_diagnostics_inject_set(gateway_diag_inject);
 }
 
 static void gateway_blackbox_end(void) {

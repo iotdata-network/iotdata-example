@@ -402,9 +402,30 @@ void process_packet(process_state_t *st, const uint32_t now_ms) {
                 stat_on_link_rssi_packet(st->state_stat, packet_rssi_dbm);
             else
                 stat_on_link_rssi_packet_error(st->state_stat);
-            uint8_t variant;
-            uint16_t station, sequence;
-            if (iotdata_peek(rxbuf, (size_t)packet_length, &variant, &station, &sequence) != IOTDATA_OK) {
+            uint8_t variant = 0;
+            uint16_t station = 0, sequence = 0;
+            const bool header_ok = (iotdata_peek(rxbuf, (size_t)packet_length, &variant, &station, &sequence) == IOTDATA_OK);
+            /* EVERY FRAME OFF THE AIR GOES TO THE FRAME HOOK, FIRST AND UNCONDITIONALLY (2026-12-14).
+             *
+             * THIS GATEWAY HAD NO FRAME RECORDS AND NO TRACE AT ALL, and nothing said so. The hook
+             * pair is what carries the blackbox's FRX/FTX records and what the decoded frame trace
+             * (`diag-trace on`) rides on -- and only the sensor template and the relay ever called
+             * it. So on the one node that HEARS EVERYTHING, `diag-trace on` was accepted, reported
+             * itself ON, and printed nothing for ever: an instrument wired to a door that was
+             * never opened. Found by sending the radio suite's first probe frame at it and reading
+             * the journal (friction P.11 -- validate the instrument before believing it).
+             *
+             * BEFORE THE FILTER AND BEFORE THE MESH BRANCH, deliberately: a frame this gateway
+             * decided to DROP is exactly the frame somebody debugging wants to see, and a blocked
+             * station or a malformed header is a radio-layer fact, not a protocol one. The hook is
+             * cheap when nothing is listening -- it is a NULL test on the emitter and a `ready`
+             * test on the recorder.
+             *
+             * A MALFORMED HEADER STILL REPORTS ITS LENGTH AND RSSI, which is the whole point for a
+             * radio measurement: station and sequence are zero because they could not be read, and
+             * the RESULT field is what says so. */
+            iotdata_node_diagnostics_frame_rx(station, sequence, (int16_t)packet_rssi_dbm, rxbuf, (size_t)packet_length, header_ok ? IOTDATA_NODE_BB_FR_HEARD : IOTDATA_NODE_BB_FR_MALFORMED);
+            if (!header_ok) {
                 PRINTF_ERROR("exec: packet too short for iotdata header (size=%d)\n", packet_length);
                 stat_on_link_rx_drop(st->state_stat);
             } else if (!filter_allows(&st->filter, station)) {

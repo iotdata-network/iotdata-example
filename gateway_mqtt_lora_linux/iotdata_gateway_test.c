@@ -99,6 +99,14 @@ BUFFER_POOL_DECLARE(t_pool, TEST_POOL_COUNT, TEST_FRAME_MAX + 8);
 #define BLACKBOX_PERSIST         BLACKBOX_PERSIST_NONE
 #define IOTDATA_NODE_BLACKBOX_IMPLEMENTATION
 #include "iotdata_node_diagnostics.h"
+/* AND THE FRAME HOOKS, WHICH THE APPLICATION GETS FROM THE UMBRELLA AND THIS FILE MUST NAME BY HAND
+   -- the FOURTH time that asymmetry has broken this suite while all five firmwares built (friction
+   P.55; the block above records 2026-12-12 and the trace's own on 2026-12-13). The gateway started
+   calling iotdata_node_diagnostics_frame_rx() on 2026-12-14 so that it HAS a frame trace at all,
+   and without this line the exec header's call is an implicit declaration here and nowhere else.
+   The pattern is now reliable enough to predict: any module the app reaches through
+   iotdata_node_platform.h has to be added here the first time the gateway's own sources touch it. */
+#include "iotdata_node_diagnostics_frame.h"
 #include "iotdata_node_partial.h"
 #include "iotdata_node_variant.h"
 
@@ -192,6 +200,12 @@ static iotdata_node_t t_inode;
    failure the comment above describes, suffered again on 2026-12-12. It must come BEFORE the two
    files that use it; the include order in this project IS the dependency graph. */
 #include "iotdata_node_drop.h"
+/* AND THE FRAME TRACE, which is the THIRD time this asymmetry has been paid for -- see the two
+   comments above, 2026-12-12 and before. ctrl.h's `diag-trace` is written against it, so the
+   gateway BINARY compiled and this suite did not, again. Three instances is a pattern rather than
+   an accident: anything the platform umbrella hands the app has to be named here by hand, and
+   nothing in the build says so until the suite breaks. */
+#include "iotdata_node_trace.h"
 #include "iotdata_gateway_node_content.h"
 #include "d_module_filestore_ram.h" /* the suite's content store: RAM, never a directory */
 #include "iotdata_gateway_ctrl.h"

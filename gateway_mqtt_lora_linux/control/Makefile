@@ -36,7 +36,7 @@ check: $(SCRIPT)
 # words reach a RELAY at its own console (`diag drop ...`), which is that node's only door --
 # iotdata_node_drop.h owns the grammar for both.
 VOCABULARY=../../../iotdata-platform/include/iotdata_node_control.h
-VOCABULARY_LOCAL=conf-set sett-set ctrl-send survey survey-cancel raw diag-drop
+VOCABULARY_LOCAL=conf-set sett-set ctrl-send survey survey-cancel raw diag-drop diag-trace diag-send
 # BOTH DIRECTIONS, because only one of them was ever checked. A verb here that the node dropped is a
 # rename rotting, which this always caught. A verb the NODE has and this does not is a command that
 # can be typed at a console and never sent over MQTT -- which is how content-ota and rollback were

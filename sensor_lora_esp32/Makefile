@@ -18,6 +18,10 @@ VERSION  = 0.9.11
 
 NO_SLEEP_DEEP ?=
 NO_BATTERY_PROBE ?=
+# TRACE FROM BOOT (iotdata_node_trace.h). A sensor has no console and no ctrl channel, so a
+# diagnostic session needs this thrown at build time. Committed EMPTY -- a shipped node must not
+# trace every frame for ever; the bench sets it in Makefile.<host>.defs beside NO_SLEEP_DEEP.
+TRACE_FROM_BOOT ?=
 
 ##
 
@@ -37,6 +41,11 @@ BUILDER_DEFS = \
     -DIOTDATA_VARIANT=$(IOTDATA_VARIANT) \
     -DNO_SLEEP_DEEP=$(strip $(NO_SLEEP_DEEP)) \
     -DNO_BATTERY_PROBE=$(strip $(NO_BATTERY_PROBE))
+ifneq ($(strip $(TRACE_FROM_BOOT)),)
+# the NAME the CMakeLists reads, not the name the C reads: main/CMakeLists.txt turns this into
+# -DIOTDATA_NODE_TRACE_DEFAULT=1. Passing the C name here sets a cache entry nobody reads.
+BUILDER_DEFS += -DTRACE_FROM_BOOT=$(strip $(TRACE_FROM_BOOT))
+endif
 ifneq ($(strip $(IOTDATA_CONFIG)),)
 BUILDER_DEFS += -DIOTDATA_CONFIG=$(abspath $(IOTDATA_CONFIG))
 endif
