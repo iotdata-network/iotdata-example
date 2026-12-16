@@ -211,6 +211,22 @@ static bool gateway_content_request(const uint16_t from, const uint8_t *const va
             refused = true;
             break;
         }
+        /* AND THE FAULT THAT LOOKS LIKE NOTHING AT ALL (I.59, 2026-12-16). A corrupt rule does the
+         * opposite of the one above: the answer still flies, the burst does NOT stop, the requester
+         * receives every frame and assembles every chunk on its high-water mark -- and the object
+         * fails its crc64 at commit, with every counter on both sides reading healthy the whole way.
+         * That path had never been tested on any class, because nothing could provoke it: a value
+         * thrown away never reaches a commit. It happened once by accident and cost an hour.
+         *
+         * HERE, AND ONLY HERE IN THE FLEET. This is the one node that serves bytes, so it is the one
+         * node whose outbound answer is the object somebody else will check. It is also the only
+         * side where the bytes belong to the caller: a receiver holds a pointer into a frame buffer
+         * it does not own, and a corruption hook there would have to cast its const away.
+         *
+         * AFTER THE DISCARD AND BEFORE THE SEND: a value that never flew cannot also be wrong, and
+         * one that flew clean cannot be made wrong afterwards. */
+        if (iotdata_node_drop_corrupt(IOTDATA_NODE_DROP_TX, out, n))
+            PRINTF_WARN("content: CORRUPTED our own answer to %04X for %06" PRIx32 " ON PURPOSE (diag drop) -- %u byte(s) going out with one bit wrong; it will assemble and fail at commit\n", from, id, (unsigned)n);
         if (!node_send_down(_gateway_content_node, out, n, from, IOTDATA_NODE_TLV_CONTENT, false)) {
             /* THE QUEUE OR THE RADIO SAID NO, which is a reason to stop rather than to retry: the
                requester re-asks from its own high-water mark once it goes quiet, and that re-ask
@@ -394,11 +410,11 @@ static void gateway_content_tick(const uint32_t now_ms, const uint16_t station) 
         gateway_offers_rows = rows;
     }
     if (gone > 0)
-    /* "RELEASED" AND NOT "EXPIRED", because the tick has three ways to free a row since the offers
-       policy landed: the offer ran out of its own stated life, the operator's age broom took it, or
-       a narrowed cap trimmed the table down to what it is now allowed to hold. One word that covers
-       all three beats a word that is wrong for two of them; `cont manifests` is where the breakdown
-       is, and it has the counters for it now. */
+        /* "RELEASED" AND NOT "EXPIRED", because the tick has three ways to free a row since the offers
+           policy landed: the offer ran out of its own stated life, the operator's age broom took it, or
+           a narrowed cap trimmed the table down to what it is now allowed to hold. One word that covers
+           all three beats a word that is wrong for two of them; `cont manifests` is where the breakdown
+           is, and it has the counters for it now. */
         PRINTF_INFO("content: %d offer%s released -- what is held is kept\n", gone, (gone == 1) ? "" : "s");
     /* AND SAYING OUR OWN OFFERS AGAIN, which §3 requires of an advertiser: an advertisement ages
        out of the relays' slot tables and nothing re-delivers it, so a node that joins or reboots
